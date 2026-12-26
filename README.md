@@ -103,7 +103,7 @@ The roadmap is indicative and will evolve with the project.
 
 ### Phase 1: Core Realtime Database
 
-The [Phase 1 plan](./docs/phase-1-plan.md) has the proposed design, milestones, and open decisions. Feedback is welcome.
+The [Phase 1 plan](./phase-1-plan.md.pdf) has the proposed design, milestones, and open decisions. Feedback is welcome.
 
 - [ ] Rust project and workspace setup
 - [ ] In-memory database engine
