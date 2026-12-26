@@ -17,7 +17,7 @@
 
 ## Overview
 
-Ishana is a backend platform by [Codalaya](https://github.com/codalaya) that you run on your own infrastructure. It is inspired by the simplicity of Firebase and the freedom of open-source software: quick to build on, with full control over how your backend works and where your data lives.
+Ishana is a backend platform by [Codalaya](https://codalaya.com) that you run on your own infrastructure. It is inspired by the simplicity of Firebase and the freedom of open-source software: quick to build on, with full control over how your backend works and where your data lives.
 
 We are building it one component at a time. The first is the **Ishana Realtime Database (RTDB)**, an in-memory JSON database that keeps connected clients in sync as data changes.
 
