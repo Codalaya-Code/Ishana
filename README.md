@@ -4,7 +4,7 @@
 
 **An open-source, self-hostable backend platform, starting with a realtime database written in Rust.**
 
-[![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg)](./LICENSE)
+[![Server license: AGPL-3.0-only](https://img.shields.io/badge/server%20license-AGPL--3.0--only-blue.svg)](#license)
 ![Status: early development](https://img.shields.io/badge/status-early%20development-orange.svg)
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-black.svg?logo=rust)
 
@@ -103,6 +103,8 @@ The roadmap is indicative and will evolve with the project.
 
 ### Phase 1: Core Realtime Database
 
+The [Phase 1 plan](./docs/phase-1-plan.md) has the proposed design, milestones, and open decisions. Feedback is welcome.
+
 - [ ] Rust project and workspace setup
 - [ ] In-memory database engine
 - [ ] Hierarchical JSON data model
@@ -162,13 +164,18 @@ Ishana is at the stage where early contributors can shape its design. We welcome
 
 Contribution guidelines will be published as the project takes shape. Until then, open an issue to discuss an idea before starting work on it. You can also watch or star the repository to follow progress.
 
-By contributing, you agree that your contributions are distributed under the project's license.
+Before your first code contribution is merged, you will be asked to sign a contributor agreement. It allows Codalaya to distribute your contribution as part of Ishana, both under the open-source licenses below and under commercial terms.
 
 ## License
 
-Ishana is licensed under the **GNU Affero General Public License v3.0** (`AGPL-3.0-only`). You are free to use, study, modify, and distribute it under the terms of that license.
+| Part | License |
+|---|---|
+| Ishana server | [GNU AGPL v3.0](./LICENSE) (`AGPL-3.0-only`) |
+| Protocol library and client SDKs | MIT or Apache-2.0, at your option (`MIT OR Apache-2.0`) |
 
-If you modify Ishana and let users interact with your version over a network, Section 13 of the license requires you to offer those users its corresponding source code. See [LICENSE](./LICENSE) for the complete terms.
+You are free to use, study, modify, and distribute the server under the terms of the AGPL. If you modify it and let users interact with your version over a network, Section 13 of the license requires you to offer those users its corresponding source code. See [LICENSE](./LICENSE) for the complete terms.
+
+The protocol library and SDKs use permissive licenses so that you can include them in your own applications, including closed-source ones.
 
 ---
 
