@@ -174,6 +174,6 @@ If you modify Ishana and let users interact with your version over a network, Se
 
 <div align="center">
 
-Built and maintained by [Codalaya](https://github.com/codalaya).
+Built and maintained by [Codalaya](https://codalaya.com).
 
 </div>
