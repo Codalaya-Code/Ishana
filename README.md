@@ -12,6 +12,16 @@
 
 </div>
 
+Why Ishana?
+
+Traditional open-source backends like Supabase, Appwrite, and PocketBase are built around tables, documents, or records. Ishana takes a different approach.
+
+Instead of organizing data into separate records, Ishana is built around a single, live JSON tree stored in memory.
+
+Applications can subscribe to any path in the tree and receive real-time updates whenever that data changes. Think of it like Firebase Realtime Database, but self-hosted, open-source, and running on your own servers.
+
+With Ishana, your data isn't just something you fetch and update — it's something your application can continuously watch.
+
 > [!WARNING]
 > Ishana is in early development and is **not ready for production**. There is no release to install yet, and APIs and internals will change.
 
