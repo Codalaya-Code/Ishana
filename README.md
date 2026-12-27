@@ -183,4 +183,6 @@ The protocol library and SDKs use permissive licenses so that you can include th
 
 Built and maintained by [Codalaya](https://codalaya.com).
 
+Ishana is an independent project and is not affiliated with or endorsed by Google. Firebase is a trademark of Google LLC.
+
 </div>
