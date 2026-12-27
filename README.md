@@ -2,7 +2,7 @@
 
 # Ishana
 
-**An open-source, self-hostable backend platform, starting with a realtime database written in Rust.**
+**The open-source Firebase alternative you run yourself. Built in Rust, starting with a realtime database.**
 
 [![Server license: AGPL-3.0-only](https://img.shields.io/badge/server%20license-AGPL--3.0--only-blue.svg)](#license)
 ![Status: early development](https://img.shields.io/badge/status-early%20development-orange.svg)
