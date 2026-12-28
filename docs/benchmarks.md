@@ -1,0 +1,46 @@
+# Benchmarks
+
+These are the first numbers for the data engine alone, with no network. Use them to compare one version with the next on the same machine, not as a promise of server speed.
+
+Measured on 2026-12-29 with an AMD Ryzen 5 4600H laptop, 14 GB of RAM, Linux and Rust 1.101.0. Each number is Criterion's estimate of the typical time.
+
+```bash
+cargo bench -p ishana-core
+```
+
+## Engine
+
+Each user has a name, an age, an online flag and a location. Source: [`benches/engine.rs`](../crates/ishana-core/benches/engine.rs).
+
+| Operation | 100 users | 100,000 users |
+|---|---|---|
+| Get one value | 134 ns | 1.06 µs |
+| Get one user as JSON text | 381 ns | 1.74 µs |
+| Set one value | 436 ns | 1.81 µs |
+| Update two values | 1.04 µs | 2.60 µs |
+| Set one value after a snapshot | 1.29 µs | 4.71 µs |
+| Take a snapshot | 21 ns | 21 ns |
+| Whole tree as JSON text | 32 µs | 87.6 ms |
+
+The last row is why large reads should be turned into JSON outside the engine task: a full read of the large tree would hold up every other client for about 88 ms.
+
+## Choosing the map
+
+The children of an object could be held in `imbl`'s `OrdMap`, or in the standard `BTreeMap` behind an `Arc`. Source: [`benches/maps.rs`](../crates/ishana-core/benches/maps.rs).
+
+| Operation | Children | `imbl` | `BTreeMap` |
+|---|---|---|---|
+| Get | 10 | 54 ns | 100 ns |
+| Get | 1,000 | 167 ns | 174 ns |
+| Get | 100,000 | 488 ns | 378 ns |
+| Replace | 10 | 114 ns | 92 ns |
+| Replace | 1,000 | 212 ns | 184 ns |
+| Replace | 100,000 | 449 ns | 384 ns |
+| Replace after a snapshot | 10 | 258 ns | 309 ns |
+| Replace after a snapshot | 1,000 | 1.04 µs | 21.6 µs |
+| Replace after a snapshot | 100,000 | **2.36 µs** | **2.89 ms** |
+| Read all | 10 | 28 ns | 34 ns |
+| Read all | 1,000 | 3.04 µs | 3.37 µs |
+| Read all | 100,000 | 1.01 ms | 349 µs |
+
+**We use `imbl`.** After a snapshot, `BTreeMap` has to copy every child of the object before it can change one, which takes milliseconds on a large object. `imbl` copies only a few small pieces. In return, it is up to about 30% slower at single operations and about three times slower at reading very large objects from end to end.

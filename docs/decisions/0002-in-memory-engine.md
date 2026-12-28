@@ -17,4 +17,4 @@ Accepted on 2026-12-29.
 ## Consequences
 
 - All data must fit in memory.
-- M1 compares `imbl`, which shares unchanged parts between snapshots, with the standard `BTreeMap`. The results decide which one is used.
+- Objects hold their children in `imbl`'s `OrdMap`, which shares unchanged parts between snapshots. It was chosen over the standard `BTreeMap` in M1, based on [the benchmarks](../benchmarks.md#choosing-the-map).

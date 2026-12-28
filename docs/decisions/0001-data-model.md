@@ -31,4 +31,4 @@ Accepted on 2026-12-29.
 ## Consequences
 
 - Browsers lose precision on whole numbers above 2^53, so the protocol document must say so.
-- Clients that keep a local copy must follow the same rules, so the protocol document must describe them.
+- The engine reports each change at the highest path where a value was replaced or removed as a whole. Clients with a local copy can then apply it without knowing the rules for plain values and empty parents.
