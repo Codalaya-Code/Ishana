@@ -81,14 +81,14 @@ flowchart LR
     E <--> T[(In-memory JSON tree)]
     E --> S[Subscriptions]
     S -->|change events| M
-    E -.->|Phase 2| P[(Snapshots and WAL)]
+    E -.->|Phase 2| P[(Saved copy on disk)]
 ```
 
 The engine applies reads and writes to the tree. When data changes, the subscription layer finds the clients watching the affected paths and sends them the change.
 
 ### Persistence
 
-The first version keeps data in memory only, so **all data is lost when the server stops**. Phase 2 adds snapshots, a write-ahead log (WAL), and recovery.
+The first version keeps data in memory only, so **all data is lost when the server stops**. Phase 2 saves the data to disk, so it survives a restart or a crash. Memory stays the live copy, so all data must fit in RAM. The planned storage is [redb](./docs/decisions/0004-storage.md).
 
 ### Technology
 
@@ -96,6 +96,7 @@ The first version keeps data in memory only, so **all data is lost when the serv
 |---|---|
 | Server | Rust |
 | Realtime protocol | JSON over WebSocket (proposed, to be agreed in Phase 1) |
+| Storage on disk | redb, in Phase 2 (planned) |
 | REST API | Phase 2, design not decided |
 | First client SDK | JavaScript / TypeScript, in Phase 2 |
 
@@ -123,19 +124,28 @@ The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and o
 - [ ] Client connection management
 - [ ] Path subscriptions
 - [ ] Realtime event propagation
+- [ ] Presence: `onDisconnect` writes and server time
 - [ ] Basic security and access rules
 
 <details>
 <summary><strong>Phase 2: Persistence and Developer Experience</strong></summary>
 
-- [ ] Database snapshots
-- [ ] Write-ahead logging
-- [ ] Database recovery
+- [ ] Saving data to disk
+- [ ] Recovery after a restart or crash
 - [ ] Backup and restoration
 - [ ] REST API
 - [ ] JavaScript / TypeScript SDK
 - [ ] Local development environment
 - [ ] Database explorer and developer dashboard
+
+</details>
+
+<details>
+<summary><strong>After Phase 2: More Firebase-style database features</strong></summary>
+
+- [ ] Transactions
+- [ ] Queries: sorting, filtering, and limits
+- [ ] Offline support in the client SDKs
 
 </details>
 
@@ -173,11 +183,11 @@ The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and o
 
 The design is still open, so this is a good time to influence it.
 
-1. Read the [Phase 1 plan](./phase-1-plan.md).
+1. Read the [Phase 1 plan](./phase-1-plan.md) and the [recorded decisions](./docs/decisions/README.md).
 2. [Open an issue](https://github.com/Codalaya-Code/Ishana/issues) if you see a problem or know a better option. Please do this before you start on any code.
 3. Star or watch the repository to follow progress.
 
-Experience with Rust, database engines, realtime systems, or developer tools is especially useful. Full contribution guidelines will follow.
+Experience with Rust, database engines, realtime systems, or developer tools is especially useful. See the draft [contribution guidelines](./CONTRIBUTING.md).
 
 Before your first code contribution is merged, you will be asked to sign a contributor agreement. It allows Codalaya to distribute your contribution as part of Ishana, both under the open-source licenses below and under commercial terms.
 

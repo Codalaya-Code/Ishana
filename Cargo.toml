@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+repository = "https://github.com/Codalaya-Code/Ishana"
+# Nothing is published to crates.io before the first release.
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

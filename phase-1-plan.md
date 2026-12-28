@@ -3,7 +3,7 @@
 Phase 1 delivers **Ishana v0.1.0**: one Rust server that holds a JSON tree in memory, lets clients read and write it by path, and pushes every change to the clients watching that path.
 
 > [!NOTE]
-> This plan is a proposal under review, and nothing in it is final. If you see a problem or a better option, please open an issue. For the overall roadmap, see the [README](../README.md#roadmap).
+> This plan is a proposal under review. Only the choices recorded in [`docs/decisions`](./docs/decisions/README.md) are approved. If you see a problem or a better option, please open an issue. For the overall roadmap, see the [README](./README.md#roadmap).
 
 **Contents:** [Definition of done](#definition-of-done) · [Build order](#build-order) · [Proposed decisions](#proposed-decisions) · [Core design](#core-design) · [Milestones](#milestones) · [Outside Phase 1](#outside-phase-1) · [Before production](#before-production) · [Risks](#risks)
 
@@ -14,6 +14,7 @@ A new user can start the server, open two browser tabs, change a value in one an
 - Clients can read, set, update, and delete values by path over one connection.
 - A subscriber gets the current value first, then every later change in order, with none missing.
 - A client without permission for a path cannot read, write, or subscribe to it.
+- When a client disconnects for any reason, the server makes the writes it registered with `onDisconnect`.
 - Bad input, a slow client, or a dropped connection never crashes the server or disturbs other clients.
 - With 1,000 connected clients and 500 small writes per second, each going to 10 subscribers, 99% of events arrive within 50 ms on a local network. This is a proposed target, to be confirmed with the first benchmark.
 
@@ -37,13 +38,13 @@ M1 and M2 can be built side by side, and so can M4 and M5. There are two checkpo
 
 ## Proposed decisions
 
-These choices shape all later code. Each one is a recommendation until it is approved and recorded in `docs/decisions`.
+These choices shape all later code. Each one is a recommendation until it is approved and recorded in [`docs/decisions`](./docs/decisions/README.md), which also has more detail on values, arrays, and storage.
 
 | Decision | Recommendation | Why |
 |---|---|---|
 | Realtime protocol | JSON messages over WebSocket | Works in every browser and is easy to read while debugging |
 | Handling writes | One engine task owns the tree and applies operations one at a time | Gives one clear order, with no gap between a subscriber's first value and its first event |
-| Revision number | Every write that changes data gets the next number | Clients can order events, and Phase 2 can use it as the log position |
+| Revision number | Every write that changes data gets the next number | Clients can order events, and Phase 2 can save it with the data |
 | Null and empty objects | Writing `null` deletes; empty objects are removed | There is only one way to say "nothing here", and Firebase users already know it |
 | Arrays | Stored and replaced as one value, with no paths inside them | Two clients editing by index would overwrite each other |
 | `update` | Merges the direct children of one path in a single step | Covers the common case and stays easy to explain |
@@ -66,7 +67,7 @@ The database logic stays separate from the network code, so it can be tested wit
 
 ### Protocol
 
-Clients send seven operations: `auth`, `get`, `set`, `update`, `delete`, `subscribe`, and `unsubscribe`. Each request carries an `id`, and the reply repeats it. In this example, a client signs in, watches a user, and changes that user's age:
+Clients send seven operations: `auth`, `get`, `set`, `update`, `delete`, `subscribe`, and `unsubscribe`. M2 also defines the messages for `onDisconnect` and server time. Each request carries an `id`, and the reply repeats it. In this example, a client signs in, watches a user, and changes that user's age:
 
 ```text
 client  {"id":1,"op":"auth","version":1,"key":"<access key>"}
@@ -98,11 +99,11 @@ A milestone is closed only when its "finished when" test passes.
 
 ### M0: Repo setup
 
-- [ ] Publish the README and the AGPL-3.0 `LICENSE` file
-- [ ] Create the Rust workspace with the three crates
-- [ ] Add MIT and Apache-2.0 license files to `ishana-protocol`
+- [x] Publish the README and the AGPL-3.0 `LICENSE` file
+- [x] Create the Rust workspace with the three crates
+- [x] Add MIT and Apache-2.0 license files to `ishana-protocol`
 - [ ] Run formatting, lint, and test checks on every pull request
-- [ ] Record the approved decisions in `docs/decisions`
+- [x] Record the approved decisions in `docs/decisions`
 - [ ] Publish `CONTRIBUTING.md` and the contributor agreement
 
 **Finished when** a pull request with a failing test is blocked automatically.
@@ -110,11 +111,11 @@ A milestone is closed only when its "finished when" test passes.
 ### M1: Data engine
 
 - [ ] Parse and validate paths, including key and depth limits
-- [ ] Build the JSON tree on an ordered map
+- [ ] Build the JSON tree on an ordered map that can hand out snapshots
 - [ ] Implement get, set, update, and delete, with a revision number for each change
 - [ ] Remove empty parents after a delete
 - [ ] Compare thousands of random operations against a simple reference model
-- [ ] Benchmark reads and writes on small and large trees
+- [ ] Benchmark reads and writes on small and large trees, comparing `imbl` with `BTreeMap`
 
 **Finished when** the random tests pass and the first benchmark numbers are recorded in the repo.
 
@@ -122,6 +123,7 @@ A milestone is closed only when its "finished when" test passes.
 
 - [ ] Write `docs/protocol.md` with every message, error code, and limit
 - [ ] Define the message types in `ishana-protocol`
+- [ ] Include `onDisconnect` and server time
 - [ ] Save example messages as test files that future SDKs can reuse
 - [ ] Define what happens when the client's protocol version is not supported
 
@@ -144,16 +146,17 @@ A milestone is closed only when its "finished when" test passes.
 - [ ] Send the current value on subscribe, with no gap before the first event
 - [ ] Send `put` and `merge` events in revision order
 - [ ] Clean up on unsubscribe and disconnect
+- [ ] Run `onDisconnect` writes when a connection ends, and fill in server time
 - [ ] Disconnect clients whose send queue is full
 - [ ] Build a small HTML demo page
 
-**Finished when** two browser tabs stay in sync, and a random test shows every subscriber's copy matches the server.
+**Finished when** two browser tabs stay in sync, a client that is cut off is seen going offline, and a random test shows every subscriber's copy matches the server.
 
 ### M5: Access rules
 
 - [ ] Load named keys and their allowed paths from the config file
 - [ ] Store only a hash of each key
-- [ ] Check rules on every read, write, and subscription
+- [ ] Check rules on every read, write, subscription, and `onDisconnect` write
 - [ ] Compare whole path segments, so access to `/users` never opens `/users_private`
 - [ ] Add an open mode for local development that works only on localhost
 
@@ -177,7 +180,7 @@ New ideas go to a later phase unless the definition of done fails without them.
 - **Phase 2:** saving data to disk, backups, the REST API, the JavaScript / TypeScript SDK, and the dashboard.
 - **Phase 3:** user accounts and rules for each user.
 - **Phase 4:** running across several servers.
-- **Not on the roadmap yet:** filtering and sorting, transactions, and offline support.
+- **After Phase 2:** transactions, then sorting and filtering, then offline support.
 - **Handled outside Ishana:** HTTPS, through a reverse proxy such as Caddy or Nginx.
 
 ## Before production
