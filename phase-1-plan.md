@@ -48,7 +48,7 @@ These choices shape all later code. Each one is a recommendation until it is app
 | Null and empty objects | Writing `null` deletes; empty objects are removed | There is only one way to say "nothing here", and Firebase users already know it |
 | Arrays | Stored and replaced as one value, with no paths inside them | Two clients editing by index would overwrite each other |
 | `update` | Merges the direct children of one path in a single step | Covers the common case and stays easy to explain |
-| Key and path limits | Keys up to 768 bytes, paths under 32 levels, and no `.` `$` `#` `[` `]` `/` or control characters in keys | Matches [Firebase's limits](https://firebase.google.com/docs/database/usage/limits), which makes moving data across easier |
+| Key and path limits | Keys up to 768 bytes, paths up to 32 levels, and no `.` `$` `#` `[` `]` `/` or control characters in keys | Matches [Firebase's limits](https://firebase.google.com/docs/database/usage/limits), which makes moving data across easier |
 | Slow clients | Each connection has a limited send queue; when it fills, the server disconnects that client | Protects memory and never drops an event silently; the client reconnects and gets a fresh value |
 | Server libraries | tokio, axum, and serde | axum has [WebSocket support](https://docs.rs/axum/latest/axum/extract/struct.WebSocketUpgrade.html) and can also serve the Phase 2 REST API |
 | Access control | Named access keys, each with a list of readable and writable paths; everything else is denied | Works before user accounts exist, which is Phase 3 |
@@ -102,20 +102,20 @@ A milestone is closed only when its "finished when" test passes.
 - [x] Publish the README and the AGPL-3.0 `LICENSE` file
 - [x] Create the Rust workspace with the three crates
 - [x] Add MIT and Apache-2.0 license files to `ishana-protocol`
-- [ ] Run formatting, lint, and test checks on every pull request
+- [x] Run formatting, lint, and test checks on every pull request and every push to `main`
 - [x] Record the approved decisions in `docs/decisions`
 - [ ] Publish `CONTRIBUTING.md` and the contributor agreement
 
-**Finished when** a pull request with a failing test is blocked automatically.
+**Finished when** the checks pass on `main`. Until v0.1.0, work goes straight to `main`.
 
 ### M1: Data engine
 
-- [ ] Parse and validate paths, including key and depth limits
-- [ ] Build the JSON tree on an ordered map that can hand out snapshots
-- [ ] Implement get, set, update, and delete, with a revision number for each change
-- [ ] Remove empty parents after a delete
-- [ ] Compare thousands of random operations against a simple reference model
-- [ ] Benchmark reads and writes on small and large trees, comparing `imbl` with `BTreeMap`
+- [x] Parse and validate paths, including key and depth limits
+- [x] Build the JSON tree on an ordered map that can hand out snapshots
+- [x] Implement get, set, update, and delete, with a revision number for each change
+- [x] Remove empty parents after a delete
+- [x] Compare thousands of random operations against a simple reference model
+- [x] Benchmark reads and writes on small and large trees, comparing `imbl` with `BTreeMap`
 
 **Finished when** the random tests pass and the first benchmark numbers are recorded in the repo.
 
@@ -170,6 +170,7 @@ A milestone is closed only when its "finished when" test passes.
 - [ ] Write a quickstart, a configuration guide, and a guide to running behind HTTPS
 - [ ] Publish a Linux binary and a container image
 - [ ] Update the README status and roadmap
+- [ ] Protect `main`, so that a pull request with a failing test is blocked
 
 **Finished when** someone outside the team follows the quickstart and reaches a working demo without help.
 

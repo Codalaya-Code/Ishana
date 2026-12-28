@@ -116,10 +116,10 @@ There are no dates yet, and the order may change as the project grows.
 
 The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and open decisions.
 
-- [ ] Rust project and workspace setup
-- [ ] In-memory database engine
-- [ ] Hierarchical JSON data model
-- [ ] Path-based create, read, update, and delete
+- [x] Rust project and workspace setup
+- [x] In-memory database engine
+- [x] Hierarchical JSON data model
+- [x] Path-based create, read, update, and delete
 - [ ] Realtime communication protocol
 - [ ] Client connection management
 - [ ] Path subscriptions
