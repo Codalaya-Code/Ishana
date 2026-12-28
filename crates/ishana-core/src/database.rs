@@ -1,0 +1,289 @@
+//! The database: one tree, and the operations that read and change it.
+
+use std::mem;
+
+use serde_json::{Map, Value};
+
+use crate::node::{Children, Node, ValueError};
+use crate::path::{Key, Path};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WriteError {
+    #[error(transparent)]
+    Value(#[from] ValueError),
+    #[error("{0} is an array, so it can only be replaced as a whole")]
+    Array(Path),
+}
+
+/// The result of a write that was accepted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Write {
+    /// The database's revision after the write.
+    pub revision: u64,
+    /// What changed, or `None` if the data was already as requested.
+    pub change: Option<Change>,
+}
+
+/// What one write changed.
+///
+/// `path` is the highest place where a value was replaced as a whole. It can be
+/// above the path that was written:
+///
+/// - Writing `/a/b` when `/a` is `5` replaces `/a`.
+/// - Deleting `/a/b` when it is the only child of `/a` removes `/a`.
+///
+/// Someone with a copy of the old data can therefore apply the change without
+/// knowing those rules.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub path: Path,
+    pub kind: ChangeKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChangeKind {
+    /// The value at the path was added, replaced or removed.
+    Put {
+        old: Option<Node>,
+        new: Option<Node>,
+    },
+    /// Some direct children of the path changed. Holds only those, in the
+    /// order of their keys.
+    Merge(Vec<ChildChange>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChildChange {
+    pub key: Key,
+    pub old: Option<Node>,
+    pub new: Option<Node>,
+}
+
+/// The data at one revision. Later writes to the database do not affect it,
+/// and taking one costs almost nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    root: Option<Node>,
+    revision: u64,
+}
+
+impl Snapshot {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The value at a path, or `None` if there is nothing there. That includes
+    /// any path inside an array.
+    pub fn get(&self, path: &Path) -> Option<&Node> {
+        self.root.as_ref()?.get(path.keys())
+    }
+}
+
+/// One JSON tree held in memory.
+#[derive(Debug, Default)]
+pub struct Database {
+    current: Snapshot,
+}
+
+/// What is already in the tree on the way to a path.
+enum Target<'a> {
+    /// The path can be reached. Holds its value, if there is one.
+    Free(Option<&'a Node>),
+    /// The first this many keys lead to a plain value.
+    BelowPlainValue(usize),
+}
+
+impl Database {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The number of writes so far that changed something.
+    pub fn revision(&self) -> u64 {
+        self.current.revision
+    }
+
+    /// See [`Snapshot::get`].
+    pub fn get(&self, path: &Path) -> Option<&Node> {
+        self.current.get(path)
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.current.clone()
+    }
+
+    /// Replaces the value at a path. Setting `null` deletes it.
+    pub fn set(&mut self, path: &Path, value: Value) -> Result<Write, WriteError> {
+        match Node::from_json(value, path.keys().len())? {
+            Some(node) => self.set_node(path, node),
+            None => self.delete(path),
+        }
+    }
+
+    /// Sets several direct children of a path in one step and leaves its other
+    /// children alone. A child set to `null` is deleted.
+    pub fn update(&mut self, path: &Path, values: Map<String, Value>) -> Result<Write, WriteError> {
+        let depth = path.keys().len() + 1;
+        let mut updates = Vec::with_capacity(values.len());
+        for (key, value) in values {
+            let key = Key::new(&key).map_err(ValueError::from)?;
+            updates.push((key, Node::from_json(value, depth)?));
+        }
+
+        let existing = match self.target(path)? {
+            Target::Free(Some(Node::Array(_))) => return Err(WriteError::Array(path.clone())),
+            Target::Free(Some(Node::Object(children))) => children,
+            _ => {
+                let children: Children = updates
+                    .into_iter()
+                    .filter_map(|(key, new)| Some((key, new?)))
+                    .collect();
+                if children.is_empty() {
+                    return Ok(self.unchanged());
+                }
+                return self.set_node(path, Node::Object(children));
+            }
+        };
+
+        updates.retain(|(key, new)| existing.get(key) != new.as_ref());
+        if updates.is_empty() {
+            return Ok(self.unchanged());
+        }
+        // Every update left here changes something, so a `None` removes a child.
+        if updates.len() == existing.len()
+            && updates
+                .iter()
+                .all(|(key, new)| new.is_none() && existing.contains_key(key))
+        {
+            return self.delete(path);
+        }
+
+        updates.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let changes = updates
+            .into_iter()
+            .map(|(key, new)| {
+                let keys = [path.keys(), std::slice::from_ref(&key)].concat();
+                let old = match &new {
+                    Some(node) => insert(&mut self.current.root, &keys, node.clone()),
+                    None => remove(&mut self.current.root, &keys),
+                };
+                ChildChange { key, old, new }
+            })
+            .collect();
+        Ok(self.changed(path.clone(), ChangeKind::Merge(changes)))
+    }
+
+    /// Deletes the value at a path, and any parents this leaves empty.
+    pub fn delete(&mut self, path: &Path) -> Result<Write, WriteError> {
+        let Target::Free(Some(_)) = self.target(path)? else {
+            return Ok(self.unchanged());
+        };
+        // Parents that hold nothing else go too, so find the highest of them.
+        let mut top = 0;
+        let mut node = self.current.root.as_ref();
+        for (index, key) in path.keys().iter().enumerate() {
+            let Some(Node::Object(children)) = node else {
+                break;
+            };
+            if children.len() > 1 {
+                top = index + 1;
+            }
+            node = children.get(key);
+        }
+        let path = path.first(top);
+        let old = remove(&mut self.current.root, path.keys());
+        Ok(self.changed(path, ChangeKind::Put { old, new: None }))
+    }
+
+    fn set_node(&mut self, path: &Path, node: Node) -> Result<Write, WriteError> {
+        let (path, node) = match self.target(path)? {
+            Target::Free(Some(old)) if *old == node => return Ok(self.unchanged()),
+            Target::Free(_) => (path.clone(), node),
+            Target::BelowPlainValue(len) => (path.first(len), wrap(&path.keys()[len..], node)),
+        };
+        let old = insert(&mut self.current.root, path.keys(), node.clone());
+        let new = Some(node);
+        Ok(self.changed(path, ChangeKind::Put { old, new }))
+    }
+
+    /// Finds what a write to `path` would meet. Fails if the path goes inside
+    /// an array.
+    fn target(&self, path: &Path) -> Result<Target<'_>, WriteError> {
+        let mut node = self.current.root.as_ref();
+        for (index, key) in path.keys().iter().enumerate() {
+            node = match node {
+                None => return Ok(Target::Free(None)),
+                Some(Node::Object(children)) => children.get(key),
+                Some(Node::Array(_)) => return Err(WriteError::Array(path.first(index))),
+                Some(_) => return Ok(Target::BelowPlainValue(index)),
+            };
+        }
+        Ok(Target::Free(node))
+    }
+
+    fn unchanged(&self) -> Write {
+        Write {
+            revision: self.current.revision,
+            change: None,
+        }
+    }
+
+    fn changed(&mut self, path: Path, kind: ChangeKind) -> Write {
+        self.current.revision += 1;
+        Write {
+            revision: self.current.revision,
+            change: Some(Change { path, kind }),
+        }
+    }
+}
+
+/// Puts a value at `keys`, adds any missing parents, and returns the value it
+/// replaced.
+fn insert(slot: &mut Option<Node>, keys: &[Key], new: Node) -> Option<Node> {
+    match slot {
+        Some(node) => insert_below(node, keys, new),
+        None => {
+            *slot = Some(wrap(keys, new));
+            None
+        }
+    }
+}
+
+fn insert_below(node: &mut Node, keys: &[Key], new: Node) -> Option<Node> {
+    match (node, keys) {
+        (Node::Object(children), [key]) => children.insert(key.clone(), new),
+        (Node::Object(children), [key, rest @ ..]) => match children.get_mut(key) {
+            Some(child) => insert_below(child, rest, new),
+            None => {
+                children.insert(key.clone(), wrap(rest, new));
+                None
+            }
+        },
+        (node, keys) => Some(mem::replace(node, wrap(keys, new))),
+    }
+}
+
+/// Removes the value at `keys` and returns it. The caller makes sure that its
+/// parent has other children.
+fn remove(slot: &mut Option<Node>, keys: &[Key]) -> Option<Node> {
+    let Some((last, parents)) = keys.split_last() else {
+        return slot.take();
+    };
+    let parent = parents
+        .iter()
+        .try_fold(slot.as_mut()?, |node, key| match node {
+            Node::Object(children) => children.get_mut(key),
+            _ => None,
+        })?;
+    match parent {
+        Node::Object(children) => children.remove(last),
+        _ => None,
+    }
+}
+
+/// Puts a value inside new objects, one for each key.
+fn wrap(keys: &[Key], node: Node) -> Node {
+    keys.iter().rev().fold(node, |node, key| {
+        Node::Object(Children::unit(key.clone(), node))
+    })
+}

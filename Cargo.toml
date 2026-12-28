@@ -12,3 +12,6 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[profile.bench]
+debug = false
