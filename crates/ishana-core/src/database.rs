@@ -4,6 +4,7 @@ use std::mem;
 
 use serde_json::{Map, Value};
 
+use crate::access::{Access, Forbidden};
 use crate::node::{Children, Node, ValueError};
 use crate::path::{Key, Path};
 
@@ -85,6 +86,13 @@ impl Edit {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn only_deletes(&self) -> bool {
+        match &self.kind {
+            EditKind::Set(node) => node.is_none(),
+            EditKind::Update(updates) => updates.iter().all(|(_, node)| node.is_none()),
+        }
     }
 
     /// Puts the time in every place that asks for it.
@@ -215,7 +223,25 @@ impl Database {
         self.time = self.time.max(now);
     }
 
-    /// Makes a write that is already checked.
+    /// Checks that a write changes nothing outside what `access` allows.
+    ///
+    /// Write access to the path is not always enough. Writing `/a/b` when `/a`
+    /// is `5` replaces `/a`, so that needs access to `/a` as well.
+    pub fn check(&self, edit: &Edit, access: &Access) -> Result<(), Forbidden> {
+        if !access.can_write(&edit.path) {
+            return Err(Forbidden(edit.path.clone()));
+        }
+        if let Ok(Target::BelowPlainValue(len)) = self.target(&edit.path) {
+            let above = edit.path.first(len);
+            if !edit.only_deletes() && !access.can_write(&above) {
+                return Err(Forbidden(above));
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes a write whose values are already checked. It does not ask who is
+    /// writing: see [`Database::check`].
     pub fn apply(&mut self, mut edit: Edit) -> Result<Write, WriteError> {
         edit.fill_times(self.time);
         match edit.kind {
