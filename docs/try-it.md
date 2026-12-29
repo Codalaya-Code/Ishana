@@ -1,6 +1,8 @@
-# Try the server
+# Use the protocol by hand
 
-There is no release yet, so you need [Rust](https://rustup.rs) and a copy of this repository. The first build takes a minute or two.
+Here you type requests yourself and see what the server answers. To build an app, start with the [quickstart](./quickstart.md) instead.
+
+The client for this is not in the download, so you need [Rust](https://rustup.rs) and a copy of this repository. The first build takes a minute or two.
 
 > [!WARNING]
 > The server keeps data in memory only, so **all data is lost when it stops**. Without access keys it runs in open mode: it accepts connections from this computer only, and lets them read and change everything.
@@ -373,18 +375,4 @@ pkill -HUP -x ishana-server
 
 This works on Linux and macOS. The server logs what it did, and keeps the old keys if the file has a mistake. Other settings need a restart.
 
-### Before you let others in
-
-- **Anyone can read a key inside a web page.** Give such a key only what every visitor may see and change. Rules for each user come in Phase 3.
-- **Use HTTPS.** Keys and data are sent as they are, so put a proxy such as Caddy or Nginx in front.
-- **Stay off the open internet for now.** The server does not limit connections or data size yet.
-
-## Settings
-
-The server needs no config file. To change something, copy [`ishana.example.toml`](../ishana.example.toml), which lists every setting, to `ishana.toml`. The file must list access keys or say `open = true`. Then pass it on:
-
-```bash
-cargo run -p ishana-server -- --config ishana.toml
-```
-
-`http://127.0.0.1:5656/health` answers `ok` while the server is running.
+[Configuration](./configuration.md) has every setting, and [Deployment](./deployment.md) shows how to let others connect safely.

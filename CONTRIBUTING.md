@@ -40,7 +40,7 @@ Ishana follows [Semantic Versioning](https://semver.org). All crates share one v
 | Before 1.0 (now) | `0.MINOR.PATCH` | MINOR for features and breaking changes, PATCH for fixes |
 | From 1.0 | `MAJOR.MINOR.PATCH` | MAJOR for breaking changes, MINOR for features, PATCH for fixes |
 
-Every `0.x` version is a beta, so there is no `-beta` suffix. The first release, `0.1.0`, comes when the [definition of done](./phase-1-plan.md#definition-of-done) for Phase 1 is met; until then, changes collect under **Unreleased**. The protocol has its own version number, which clients send in `auth`.
+Every `0.x` version is a beta, so there is no `-beta` suffix. The protocol has its own version number, which clients send in `auth`.
 
 **With each change** that a user or contributor would notice, add a line to `CHANGELOG.md` under **Unreleased**, in `Added`, `Changed`, `Fixed` or `Removed`. Say what is different for them, and start breaking changes with **Breaking:**.
 
@@ -49,7 +49,8 @@ Every `0.x` version is a beta, so there is no `-beta` suffix. The first release,
 1. In the last commit of the work, not in a commit of its own:
    - Set the new version in the root `Cargo.toml`, and run `cargo check` to update `Cargo.lock`.
    - Rename **Unreleased** to `[X.Y.Z] - YYYY-MM-DD`, and add a new empty **Unreleased** above it.
-2. When the checks pass on `main`, tag that commit: `git tag -a vX.Y.Z -m "vX.Y.Z"`, then push the tag.
+   - Write the release notes in `docs/releases/X.Y.Z.md`, with full links, and update the version in the README and the docs.
+2. When the checks pass on `main`, tag that commit: `git tag -a vX.Y.Z -m "vX.Y.Z"`, then push the tag. This builds, tests and publishes the downloads with the release notes.
 
 Never move or reuse a published tag. If a release is wrong, make a new one.
 

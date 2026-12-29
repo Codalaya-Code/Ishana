@@ -55,7 +55,7 @@ export class Ishana {
    * @param {string} url such as "ws://localhost:5656/ws"
    * @param {object} [options]
    * @param {string} [options.key] the access key
-   * @param {(db: Ishana) => void} [options.onConnect] runs after every
+   * @param {(db: Ishana) => void | Promise<void>} [options.onConnect] runs after every
    *   connection, including later ones. Register `onDisconnect` writes here,
    *   because the server forgets them when a connection ends.
    * @param {(status: "connecting" | "connected" | "disconnected") => void}
@@ -127,7 +127,11 @@ export class Ishana {
         this.#failures = 0;
         for (const watch of this.#watches) this.#watch(watch);
         this.#onStatus("connected");
-        this.#onConnect(this);
+        // An error here must not end a Node.js program. If the connection was
+        // lost again, `onConnect` gets another chance.
+        (async () => this.#onConnect(this))().catch((error) => {
+          if (error.code !== "disconnected") console.error(error);
+        });
       }).catch(() => {}); // The connection closes next, with the reason.
     };
     socket.onmessage = ({ data }) => this.#receive(JSON.parse(data));

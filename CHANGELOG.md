@@ -4,7 +4,9 @@ Every change worth knowing about, newest first. The rules for versions and entri
 
 ## [Unreleased]
 
-This will become 0.1.0. So far the server can read, write and watch data, with access keys but without storage on disk.
+## [0.1.0] - 2026-12-29
+
+The first release: a realtime database in memory, with live updates and access keys. Data is lost when the server stops. The [release notes](./docs/releases/0.1.0.md) have a shorter summary and the known limits.
 
 ### Added
 
@@ -20,8 +22,13 @@ This will become 0.1.0. So far the server can read, write and watch data, with a
 - Firebase's key order, and its limits on key length, key characters and path depth.
 - Tests that compare random operations with a simple reference model, the first benchmarks, and a program that measures events with 1,000 clients.
 - The agreed [realtime protocol](./docs/protocol.md), version 1.
-- `ishana-server`, which clients on the same computer can connect to by WebSocket to get, set, update and delete data. [Try it](./docs/try-it.md).
+- `ishana-server`, which clients connect to by WebSocket.
+- Downloads for Linux on x86_64 and aarch64, as one program that needs nothing else.
+- A [quickstart](./docs/quickstart.md), and guides for the [JavaScript client](./docs/javascript-client.md), [configuration](./docs/configuration.md) and [deployment](./docs/deployment.md).
 - A config file, logs as text or JSON, `GET /health`, and a clean stop that answers waiting requests first.
 - `ishana-protocol`, with Rust types for every message, and example messages in JSON that any client or server can be tested with.
 - Libraries for the protocol and server crates: serde, tokio and axum.
 - `.tmuxinator.yml`, which opens the project with `tmuxinator local`.
+
+[Unreleased]: https://github.com/Codalaya-Code/Ishana/compare/v0.1.0...main
+[0.1.0]: https://github.com/Codalaya-Code/Ishana/releases/tag/v0.1.0

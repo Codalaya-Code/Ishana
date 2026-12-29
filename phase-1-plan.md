@@ -3,6 +3,8 @@
 Phase 1 delivers **Ishana v0.1.0**: one Rust server that holds a JSON tree in memory, lets clients read and write it by path, and pushes every change to the clients watching that path.
 
 > [!NOTE]
+> Version 0.1.0 was released on 2026-12-29. [What is left of M6](#m6-release-v010) comes in the next versions.
+>
 > This plan is a proposal under review. Only the choices recorded in [`docs/decisions`](./docs/decisions/README.md) are approved. If you see a problem or a better option, please open an issue. For the overall roadmap, see the [README](./README.md#roadmap).
 
 **Contents:** [Definition of done](#definition-of-done) · [Build order](#build-order) · [Proposed decisions](#proposed-decisions) · [Core design](#core-design) · [Milestones](#milestones) · [Outside Phase 1](#outside-phase-1) · [Before production](#before-production) · [Risks](#risks)
@@ -164,12 +166,15 @@ A milestone is closed only when its "finished when" test passes.
 
 ### M6: Release v0.1.0
 
-- [ ] Set limits for message size, connections, subscriptions, and total data size
-- [ ] Send random broken input to the path and message parsers
-- [ ] Run the load test from the definition of done and publish the results
-- [ ] Write a quickstart, a configuration guide, and a guide to running behind HTTPS
-- [ ] Publish a Linux binary and a container image
-- [ ] Update the README status and roadmap
+- [x] Set limits for message size and subscriptions
+- [ ] Set limits for connections and total data size
+- [x] Send random broken input to the path and message parsers
+- [x] Run the load test from the definition of done on one computer, and publish the results
+- [ ] Repeat the load test between two computers
+- [x] Write a quickstart, a configuration guide, and a guide to running behind HTTPS
+- [x] Publish a Linux binary
+- [ ] Publish a container image
+- [x] Update the README status and roadmap
 - [ ] Protect `main`, so that a pull request with a failing test is blocked
 
 **Finished when** someone outside the team follows the quickstart and reaches a working demo without help.

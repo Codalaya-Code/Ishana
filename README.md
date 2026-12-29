@@ -4,20 +4,65 @@
 
 **The open-source Firebase alternative you run yourself. Built in Rust, starting with a realtime database.**
 
+[![Latest release](https://img.shields.io/github/v/release/Codalaya-Code/Ishana?color=blue)](https://github.com/Codalaya-Code/Ishana/releases/latest)
+[![CI](https://github.com/Codalaya-Code/Ishana/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Codalaya-Code/Ishana/actions/workflows/ci.yml)
 [![Server license: AGPL-3.0-only](https://img.shields.io/badge/server%20license-AGPL--3.0--only-blue.svg)](#license)
-![Status: early development](https://img.shields.io/badge/status-early%20development-orange.svg)
-![Built with Rust](https://img.shields.io/badge/built%20with-Rust-black.svg?logo=rust)
+![Status: beta, not for production](https://img.shields.io/badge/status-beta%2C%20not%20for%20production-orange.svg)
 
-[Why Ishana?](#why-ishana) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Contributing](#contributing) · [License](#license)
+[Quickstart](#quickstart) · [Docs](./docs/README.md) · [Why Ishana?](#why-ishana) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Contributing](#contributing) · [License](#license)
 
 </div>
 
-> [!WARNING]
-> Ishana is in early development. **There is no release to install yet**, and the design can still change. You can already [try the server](./docs/try-it.md) from source. We are reviewing the [Phase 1 plan](./phase-1-plan.md), and your feedback is welcome.
+Ishana keeps every open copy of your app up to date. Your data is one JSON tree on your own server. An app watches any path in it, and gets every change as it happens.
 
-Ishana is a backend platform by [Codalaya](https://codalaya.com) that you will run on your own servers. We are building it one component at a time. The first is the **Ishana Realtime Database**: one JSON tree, held in memory, that keeps every connected app up to date.
+- **Live by default:** a client gets the current value first, then every change in order.
+- **Knows who is online:** the server makes a write for a client that is gone, even if it crashed.
+- **Access keys:** each key opens only the paths you list, and you can change keys without a restart.
+- **One small program:** no other database or service to install, and it starts without a config file.
+- **Fast:** with 1,000 clients on one laptop, 99% of changes arrived within about [1 ms](./docs/benchmarks.md#live-updates).
+
+> [!WARNING]
+> **Ishana 0.1.0 is a beta for trials, not for production.** Data is kept in memory only, so all of it is lost when the server stops. Saving to disk is the next big step.
+
+## Quickstart
+
+On Linux, download the server and start it:
+
+```bash
+name=ishana-server-0.1.0-linux-$(uname -m)
+curl -fLO https://github.com/Codalaya-Code/Ishana/releases/download/v0.1.0/$name.tar.gz
+tar -xzf $name.tar.gz
+./$name/ishana-server
+```
+
+Open <http://127.0.0.1:5656/demo> in two browser tabs. Move the slider in one, and it moves in the other.
+
+In your own page, `ishana.js` from the download does the same:
+
+```js
+import { Ishana } from "./ishana.js";
+
+const db = new Ishana("ws://localhost:5656/ws", {
+  onConnect: (db) => db.set("/users/user_1", { name: "John", age: 26 }),
+});
+
+// Runs now, and again after every change by anyone.
+db.subscribe("/users/user_1", (user) => console.log(user));
+```
+
+The [quickstart guide](./docs/quickstart.md) builds a complete page, and shows how to install on macOS and Windows from source.
+
+| Guide | For |
+|---|---|
+| [Quickstart](./docs/quickstart.md) | Your first live page |
+| [JavaScript client](./docs/javascript-client.md) | Reading, writing, watching, and showing who is online |
+| [Configuration](./docs/configuration.md) | Settings and access keys |
+| [Deployment](./docs/deployment.md) | Running it as a service, behind HTTPS |
+| [Protocol](./docs/protocol.md) | Writing a client in any language |
 
 ## Why Ishana?
+
+Ishana is a backend platform by [Codalaya](https://codalaya.com) that you run on your own servers. We are building it one component at a time, and the realtime database is the first.
 
 The Firebase Realtime Database has a simple model: your data is one JSON tree, and an app can watch any path in it. But it runs only on Google's servers.
 
@@ -29,15 +74,13 @@ Open-source backends such as Supabase, Appwrite, and PocketBase can be self-host
 | Supabase | PostgreSQL tables | Table changes | Yes |
 | Appwrite | Tables or documents | Channels for tables, rows, and files | Yes |
 | PocketBase | SQLite collections | A collection or a record | Yes |
-| **Ishana** (in development) | One JSON tree, in memory | Any path | Yes |
+| **Ishana** | One JSON tree, in memory | Any path | Yes |
 
 Tables are often the better choice for shops and business software. Ishana is for apps built around live, shared state, such as chat, presence, live locations, dashboards, and multiplayer games.
 
-Ishana will not be a drop-in replacement for Firebase. It has its own protocol, so an existing Firebase app would need code changes.
+Ishana is not a drop-in replacement for Firebase. It has its own protocol, so an existing Firebase app would need code changes.
 
 ## How it works
-
-This section describes the intended design. Details may change during development.
 
 ### One tree, and every value has a path
 
@@ -55,7 +98,7 @@ This section describes the intended design. Details may change during developmen
 | `/users/user_1/name` | `"John"` |
 | `/users/user_2` | `{ "name": "Jane", "age": 28 }` |
 
-Clients will be able to read, set, update, and delete the value at any path.
+Clients can read, set, update, and delete the value at any path.
 
 ### Watch a path and get every change
 
@@ -88,7 +131,7 @@ The engine applies reads and writes to the tree. When data changes, the subscrip
 
 ### Persistence
 
-The first version keeps data in memory only, so **all data is lost when the server stops**. Phase 2 saves the data to disk, so it survives a restart or a crash. Memory stays the live copy, so all data must fit in RAM. The planned storage is [redb](./docs/decisions/0004-storage.md).
+Version 0.1.0 keeps data in memory only, so **all data is lost when the server stops**. Phase 2 saves the data to disk, so it survives a restart or a crash. Memory stays the live copy, so all data must fit in RAM. The planned storage is [redb](./docs/decisions/0004-storage.md).
 
 ### Technology
 
@@ -98,7 +141,7 @@ The first version keeps data in memory only, so **all data is lost when the serv
 | Realtime protocol | [JSON over WebSocket](./docs/protocol.md) |
 | Storage on disk | redb, in Phase 2 (planned) |
 | REST API | Phase 2, design not decided |
-| First client SDK | JavaScript / TypeScript, in Phase 2 |
+| Clients | A small JavaScript client now, a full JavaScript / TypeScript SDK in Phase 2 |
 
 ## Roadmap
 
@@ -106,7 +149,7 @@ There are no dates yet, and the order may change as the project grows.
 
 | Component | Status |
 |---|---|
-| Realtime Database | **In development** |
+| Realtime Database | **Beta**, since 0.1.0 |
 | Authentication | Planned |
 | File storage | Planned |
 | Serverless functions | Planned |
@@ -114,7 +157,7 @@ There are no dates yet, and the order may change as the project grows.
 
 ### Phase 1: Core Realtime Database
 
-The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and open decisions.
+Released as 0.1.0. The [Phase 1 plan](./phase-1-plan.md) has the design and the milestones.
 
 - [x] Rust project and workspace setup
 - [x] In-memory database engine
@@ -126,6 +169,8 @@ The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and o
 - [x] Realtime event propagation
 - [x] Presence: `onDisconnect` writes and server time
 - [x] Basic security and access rules
+- [ ] Limits on connections and total data size
+- [ ] Container image
 
 <details>
 <summary><strong>Phase 2: Persistence and Developer Experience</strong></summary>
@@ -181,10 +226,10 @@ The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and o
 
 ## Contributing
 
-The design is still open, so this is a good time to influence it.
+It is early, so this is a good time to influence the design.
 
-1. Read the [Phase 1 plan](./phase-1-plan.md) and the [recorded decisions](./docs/decisions/README.md).
-2. [Open an issue](https://github.com/Codalaya-Code/Ishana/issues) if you see a problem or know a better option. Please do this before you start on any code.
+1. Try the [quickstart](#quickstart), and read the [recorded decisions](./docs/decisions/README.md).
+2. [Open an issue](https://github.com/Codalaya-Code/Ishana/issues) if something breaks, is missing, or could be better. Please do this before you start on any code.
 3. Star or watch the repository to follow progress.
 
 Experience with Rust, database engines, realtime systems, or developer tools is especially useful. See the draft [contribution guidelines](./CONTRIBUTING.md).
