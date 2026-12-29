@@ -1,1 +1,4 @@
 /target/
+
+# Your own config file
+/ishana.toml

@@ -11,5 +11,6 @@ Each file records a design decision that has been approved. To change one, open 
 | [0005: Realtime protocol](./0005-protocol.md) | Accepted |
 | [0006: Server](./0006-server.md) | Accepted |
 | [0007: Live updates](./0007-live-updates.md) | Accepted |
+| [0008: Access keys](./0008-access-keys.md) | Accepted |
 
 The other choices in the [Phase 1 plan](../../phase-1-plan.md#proposed-decisions) are still proposals.

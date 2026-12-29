@@ -12,7 +12,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, connect_async};
 
-use crate::common::{SOON, TestServer, error_code};
+use crate::common::{SOON, TestKey, TestServer, error_code};
 
 #[tokio::test]
 async fn one_client_reads_what_another_wrote() {
@@ -37,16 +37,43 @@ async fn one_client_reads_what_another_wrote() {
     assert_eq!(reader.get("/").await, json!(null));
 }
 
-/// The guide uses two clients. The first one watches, and the second one does
+/// The guide, split where it starts to use access keys.
+fn guide() -> (&'static str, &'static str) {
+    let guide = include_str!("../../../../docs/try-it.md");
+    guide.split_once("\n## Use access keys\n").unwrap()
+}
+
+/// The messages in a part of the guide.
+fn messages(text: &str) -> Vec<Value> {
+    text.lines()
+        .filter(|line| line.starts_with('{'))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_access_keys_in_the_guide_are_right() {
+    let (_, text) = guide();
+    let messages = messages(text);
+    assert_eq!(messages.len(), 8);
+    for path in ["read = [\"/public\"]", "write = [\"/public/chat\"]"] {
+        assert!(text.contains(path));
+    }
+    let key = TestKey::new("web", &["/public"], &["/public/chat"]);
+    let server = TestServer::start_with_keys(&[&key]).await;
+    let mut client = server.client_with(&key).await;
+    for pair in messages.chunks(2) {
+        client.send_text(pair[0].to_string()).await;
+        assert_eq!(client.receive().await, pair[1], "{}", pair[0]);
+    }
+}
+
+/// The first part of the guide uses two clients. The first one watches, and the second one does
 /// everything else.
 #[tokio::test]
 async fn the_examples_in_the_guide_are_right() {
-    let guide = include_str!("../../../../docs/try-it.md");
-    let messages: Vec<Value> = guide
-        .lines()
-        .filter(|line| line.starts_with('{'))
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let (open, _) = guide();
+    let messages = messages(open);
     assert!(messages.len() > 40);
 
     let server = TestServer::start().await;

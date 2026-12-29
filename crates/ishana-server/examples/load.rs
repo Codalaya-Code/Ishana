@@ -8,7 +8,8 @@
 //! cargo run --release -p ishana-server --example load
 //! ```
 //!
-//! Everything it writes is under `/load`, which it deletes at the end.
+//! Everything it writes is under `/load`, which it deletes at the end. If the
+//! server uses access keys, put one that can read and write there in `ISHANA_KEY`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -74,7 +75,11 @@ async fn main() -> Result<(), Failure> {
 impl Client {
     async fn connect(address: &str) -> Result<Self, Failure> {
         let mut client = Self(connect_async(address).await?.0);
-        client.ask(json!({ "op": "auth", "version": 1 })).await?;
+        let mut auth = json!({ "op": "auth", "version": 1 });
+        if let Ok(key) = std::env::var("ISHANA_KEY") {
+            auth["key"] = json!(key);
+        }
+        client.ask(auth).await?;
         Ok(client)
     }
 

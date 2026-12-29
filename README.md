@@ -125,7 +125,7 @@ The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and o
 - [x] Path subscriptions
 - [x] Realtime event propagation
 - [x] Presence: `onDisconnect` writes and server time
-- [ ] Basic security and access rules
+- [x] Basic security and access rules
 
 <details>
 <summary><strong>Phase 2: Persistence and Developer Experience</strong></summary>

@@ -63,4 +63,6 @@ cargo run --release -p ishana-server --example load
 
 Over both runs together, the server used at most 153 MB of memory and 15 seconds of processor time, including connecting the clients.
 
+These runs were in open mode, before access keys existed. With a key and its checks, two later runs gave 99% within 0.98 ms, and the slowest event took 9.8 ms. So the checks make no difference that this test can measure.
+
 The Phase 1 target is 99% within 50 ms on a local network. Here the server and all clients shared one laptop, so there was no real network in between. M6 will repeat this between two machines.

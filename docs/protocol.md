@@ -1,11 +1,11 @@
 # Ishana realtime protocol, version 1
 
 > [!NOTE]
-> **Agreed on 2026-12-29.** Access keys arrive in M5; until then the server accepts any client on the same computer. Changes need a record in [`docs/decisions`](./decisions/README.md). The reasons for the main choices are in [decision 0005](./decisions/0005-protocol.md).
+> **Agreed on 2026-12-29.** Changes need a record in [`docs/decisions`](./decisions/README.md). The reasons for the main choices are in [decision 0005](./decisions/0005-protocol.md).
 
 This document has everything needed to write a client. There are also [example messages](../crates/ishana-protocol/tests/examples/README.md) to test one with.
 
-**Contents:** [Connecting](#connecting) · [Messages](#messages) · [Paths and values](#paths-and-values) · [Operations](#operations) · [Events](#events) · [Server time](#server-time) · [onDisconnect](#ondisconnect) · [Errors](#errors) · [Limits](#limits) · [Reconnecting](#reconnecting) · [WebSocket](#websocket) · [Versions](#versions)
+**Contents:** [Connecting](#connecting) · [Messages](#messages) · [Paths and values](#paths-and-values) · [Operations](#operations) · [Access](#access) · [Events](#events) · [Server time](#server-time) · [onDisconnect](#ondisconnect) · [Errors](#errors) · [Limits](#limits) · [Reconnecting](#reconnecting) · [WebSocket](#websocket) · [Versions](#versions)
 
 ## Connecting
 
@@ -136,6 +136,19 @@ server  {"id":12,"ok":true,"time":1798502460000}
 ```
 
 A connection can fail without the client being told, and its data then silently goes out of date. To notice, send a `ping` when nothing has arrived for 20 seconds. If nothing at all arrives in the next 10 seconds, treat the connection as lost: tell the user, close it and [reconnect](#reconnecting).
+
+## Access
+
+Each access key lists the paths it can read and the paths it can write. Anything else gets `forbidden`, and the connection stays open.
+
+- A path covers everything below it, and `/` covers the whole database. `/users` does not cover `/users_private`.
+- Write access does not include read access.
+- A path that is only partly allowed is refused as a whole. With access to `/users/user_1` only, a client cannot read or subscribe to `/users`, or `update` it.
+- `forbidden` does not say whether there is anything at the path.
+- Writing below a plain value replaces that value. If the key cannot write there, the write gets `forbidden`.
+- If the owner removes or changes a key, its clients are disconnected with [close code](#close-codes) 4001 or 4004.
+
+In open mode, every client can read and write everything.
 
 ## Events
 

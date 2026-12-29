@@ -308,3 +308,86 @@ fn write_error(error: &WriteError) -> Error {
     };
     Error::new(code, error.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+    use tokio::sync::Semaphore;
+
+    use super::*;
+    use crate::client::Outgoing;
+    use crate::config::Config;
+    use crate::keys::{KeyHash, new_key};
+
+    /// A key with access to everything, and its lines in the config file.
+    fn key(name: &str) -> (KeyHash, String) {
+        let text = new_key(name).unwrap();
+        let secret = text.lines().find(|line| line.starts_with("ishana_"));
+        let entry = &text[text.find("[[keys]]").unwrap()..];
+        let entry = entry.replace("= []", "= [\"/\"]");
+        (KeyHash::of(secret.unwrap()), entry)
+    }
+
+    /// A connection needs a moment to end after its key is removed. This runs
+    /// without connections, so it can look at that moment.
+    #[test]
+    fn a_removed_key_can_do_nothing_more() {
+        let ((old, old_entry), (new, new_entry)) = (key("old"), key("new"));
+        let keys = |text: &str| Arc::new(Config::parse(text).unwrap().keys);
+        let limits = Limits::default();
+        let (mut removed, mut to_removed) = Client::new(1, limits);
+        removed.key = Some(old);
+        let (mut other, mut to_other) = Client::new(2, limits);
+        other.key = Some(new);
+
+        let slots = Arc::new(Semaphore::new(20));
+        let (sender, jobs) = mpsc::channel(20);
+        let request = |client: &Client, command| {
+            let job = Job::Request {
+                id: 1,
+                command,
+                client: client.clone(),
+                slot: Arc::clone(&slots).try_acquire_owned().unwrap(),
+            };
+            sender.try_send(job).ok().unwrap();
+        };
+        let set = |path: &str| Edit::set(path.parse().unwrap(), json!(1)).unwrap();
+        request(&removed, Command::Subscribe(Path::root()));
+        request(&removed, Command::OnDisconnect(set("/late")));
+        request(&other, Command::Write(set("/before")));
+        let job = Job::Keys(keys(&new_entry));
+        sender.try_send(job).ok().unwrap();
+        request(&other, Command::Write(set("/after")));
+        request(&removed, Command::Get(Path::root()));
+        request(&removed, Command::Subscribe(Path::root()));
+        request(&removed, Command::Write(set("/a")));
+        request(&removed, Command::OnDisconnect(set("/a")));
+        sender.try_send(Job::Left { client: 1 }).ok().unwrap();
+        request(&other, Command::Get(Path::root()));
+        drop(sender);
+        run(jobs, keys(&(old_entry + &new_entry)), limits);
+
+        let mut seen = Vec::new();
+        while let Ok(message) = to_removed.try_recv() {
+            seen.push(match message {
+                Outgoing::Reply(reply, _) => match reply.result {
+                    Ok(_) => "ok",
+                    Err(error) if error.code == ErrorCode::Forbidden => "forbidden",
+                    Err(_) => "another error",
+                },
+                Outgoing::Event { .. } => "event",
+                Outgoing::Close(_) => "close",
+            });
+        }
+        // The event is for "/before".
+        let mut expected = vec!["ok", "ok", "event"];
+        expected.extend(["forbidden"; 4]);
+        assert_eq!(seen, expected);
+
+        let mut last = Value::Null;
+        while let Ok(Outgoing::Reply(reply, _)) = to_other.try_recv() {
+            last = serde_json::to_value(reply).unwrap();
+        }
+        assert_eq!(last["value"], json!({ "before": 1, "after": 1 }));
+    }
+}

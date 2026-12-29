@@ -154,11 +154,11 @@ A milestone is closed only when its "finished when" test passes.
 
 ### M5: Access rules
 
-- [ ] Load named keys and their allowed paths from the config file
-- [ ] Store only a hash of each key
-- [ ] Check rules on every read, write, subscription, and `onDisconnect` write
-- [ ] Compare whole path segments, so access to `/users` never opens `/users_private`
-- [ ] Add an open mode for local development that works only on localhost. The server already works this way, and refuses browser pages from anywhere else
+- [x] Load named keys and their allowed paths from the config file
+- [x] Store only a hash of each key
+- [x] Check rules on every read, write, subscription, and `onDisconnect` write
+- [x] Compare whole path segments, so access to `/users` never opens `/users_private`
+- [x] Add an open mode for local development that works only on localhost and refuses browser pages from anywhere else
 
 **Finished when** tests show each operation is refused without the right permission, including subscribing to a parent of an allowed path.
 

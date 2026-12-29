@@ -3,7 +3,7 @@
 There is no release yet, so you need [Rust](https://rustup.rs) and a copy of this repository. The first build takes a minute or two.
 
 > [!WARNING]
-> The server keeps data in memory only and has no access rules yet. It accepts connections from this computer only, and **all data is lost when it stops**.
+> The server keeps data in memory only, so **all data is lost when it stops**. Without access keys it runs in open mode: it accepts connections from this computer only, and lets them read and change everything.
 
 **1. Start the server** in one terminal:
 
@@ -293,9 +293,95 @@ Write this marker in place of a value, and the server stores its own clock there
 
 Read `/messages/m1` to see the time it was given.
 
+## Use access keys
+
+With access keys, each client can only reach the paths that its key opens. Stop the server first.
+
+**1. Make a key.** The name is for you, and appears in the logs:
+
+```bash
+cargo run -p ishana-server -- new-key web
+```
+
+This prints the key once, and the lines for the config file. The file only gets a hash, so nobody can read the key from it.
+
+**2. Save those lines** as `ishana.toml`, and fill in the paths that the key opens:
+
+```toml
+[[keys]]
+name = "web"
+hash = "sha256:..."
+read = ["/public"]
+write = ["/public/chat"]
+```
+
+**3. Start the server** with that file:
+
+```bash
+cargo run -p ishana-server -- --config ishana.toml
+```
+
+**4. Start a client** with the key:
+
+```bash
+ISHANA_KEY=ishana_... cargo run -p ishana-server --example client
+```
+
+It can write below `/public/chat`, and read everything below `/public`:
+
+```json
+{"id":2,"op":"set","path":"/public/chat/m1","value":"Hi"}
+```
+
+```json
+{"id":2,"ok":true,"rev":1}
+```
+
+```json
+{"id":3,"op":"get","path":"/public"}
+```
+
+```json
+{"id":3,"ok":true,"rev":1,"value":{"chat":{"m1":"Hi"}}}
+```
+
+Everything else is refused:
+
+```json
+{"id":4,"op":"set","path":"/public/title","value":"Mine"}
+```
+
+```json
+{"id":4,"ok":false,"error":{"code":"forbidden","message":"no write access to /public/title"}}
+```
+
+```json
+{"id":5,"op":"get","path":"/"}
+```
+
+```json
+{"id":5,"ok":false,"error":{"code":"forbidden","message":"no read access to /"}}
+```
+
+### Change keys while the server runs
+
+Edit the file, then tell the server to read its keys again. No data is lost, and only clients whose key was removed or changed are disconnected:
+
+```bash
+pkill -HUP -x ishana-server
+```
+
+This works on Linux and macOS. The server logs what it did, and keeps the old keys if the file has a mistake. Other settings need a restart.
+
+### Before you let others in
+
+- **Anyone can read a key inside a web page.** Give such a key only what every visitor may see and change. Rules for each user come in Phase 3.
+- **Use HTTPS.** Keys and data are sent as they are, so put a proxy such as Caddy or Nginx in front.
+- **Stay off the open internet for now.** The server does not limit connections or data size yet.
+
 ## Settings
 
-The server needs no config file. To change something, copy [`ishana.example.toml`](../ishana.example.toml), which lists every setting, and pass it on:
+The server needs no config file. To change something, copy [`ishana.example.toml`](../ishana.example.toml), which lists every setting, to `ishana.toml`. The file must list access keys or say `open = true`. Then pass it on:
 
 ```bash
 cargo run -p ishana-server -- --config ishana.toml

@@ -1,5 +1,6 @@
 //! Access keys: signing in, and what each key can read and write.
 
+use futures_util::StreamExt;
 use ishana_protocol::close;
 use ishana_server::{Config, Server};
 use serde_json::{Value, json};
@@ -362,12 +363,19 @@ async fn removing_a_key_stops_its_clients_at_once() {
     register(&mut thief, "/a/status").await;
     register(&mut watcher, "/b").await;
 
+    // It reads all the time, so its connection ends as soon as possible. Its
+    // `onDisconnect` writes would run then.
+    let thief = tokio::spawn(async move {
+        let code = thief.closed().await;
+        while let Some(Ok(_)) = thief.socket.next().await {}
+        code
+    });
     let new = TestKey::new("new", &["/a"], &[]);
     server.replace_keys(&[&new, &all]).await;
     // Nothing that happens from here on reaches the removed key.
     let mut other = server.client_with(&all).await;
     other.set("/a/secret", json!(1)).await;
-    assert_eq!(thief.closed().await, Some(close::AUTH));
+    assert_eq!(thief.await.unwrap(), Some(close::AUTH));
 
     // It cannot come back, on a connection that was already open or a new one.
     waiting

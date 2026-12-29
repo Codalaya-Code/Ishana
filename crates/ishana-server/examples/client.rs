@@ -6,8 +6,11 @@
 //! cargo run --example client
 //! {"id":2,"op":"set","path":"/hello","value":"world"}
 //! ```
+//!
+//! If the server uses access keys, put one in `ISHANA_KEY`.
 
 use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader, stdin};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -17,9 +20,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = std::env::args().nth(1);
     let address = address.as_deref().unwrap_or("ws://127.0.0.1:5656/ws");
     let (mut socket, _) = connect_async(address).await?;
-    socket
-        .send(Message::text(r#"{"id":1,"op":"auth","version":1}"#))
-        .await?;
+    let mut auth = json!({ "id": 1, "op": "auth", "version": 1 });
+    if let Ok(key) = std::env::var("ISHANA_KEY") {
+        auth["key"] = json!(key);
+    }
+    socket.send(Message::text(auth.to_string())).await?;
 
     let mut lines = BufReader::new(stdin()).lines();
     let mut typing = true;
@@ -39,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(Ok(Message::Text(text))) => {
                     println!("{text}");
                     // Events are not answers. Only answers have "ok".
-                    let message: serde_json::Value = serde_json::from_str(&text)?;
+                    let message: Value = serde_json::from_str(&text)?;
                     if message.get("ok").is_some() {
                         waiting -= 1;
                     }
