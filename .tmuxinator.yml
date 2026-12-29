@@ -1,0 +1,10 @@
+# Ishana local setup: `tmuxinator local` from the repo root
+name: ishana
+root: <%= Dir.pwd %>
+
+windows:
+  - editor: nvim .
+  # The same checks as CI
+  - checks: cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked
+  - shell:
+  - claude: claude

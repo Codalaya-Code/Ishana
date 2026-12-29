@@ -28,7 +28,30 @@ cargo test --workspace --locked
 
 - Keep each pull request to one change, and link its issue.
 - Add tests for new behaviour and for bug fixes.
+- Add a line to the [changelog](#versions-and-changelog). Leave the version number alone.
 - Changes to an accepted decision need a new record in `docs/decisions`.
+
+## Versions and changelog
+
+Ishana follows [Semantic Versioning](https://semver.org). All crates share one version, set in the root `Cargo.toml`.
+
+| Stage | Version | When it goes up |
+|---|---|---|
+| Before 1.0 (now) | `0.MINOR.PATCH` | MINOR for features and breaking changes, PATCH for fixes |
+| From 1.0 | `MAJOR.MINOR.PATCH` | MAJOR for breaking changes, MINOR for features, PATCH for fixes |
+
+Every `0.x` version is a beta, so there is no `-beta` suffix. The first release, `0.1.0`, comes when the [definition of done](./phase-1-plan.md#definition-of-done) for Phase 1 is met; until then, changes collect under **Unreleased**. The protocol has its own version number, which clients send in `auth`.
+
+**With each change** that a user or contributor would notice, add a line to `CHANGELOG.md` under **Unreleased**, in `Added`, `Changed`, `Fixed` or `Removed`. Say what is different for them, and start breaking changes with **Breaking:**.
+
+**To release** (maintainers, at most once a day):
+
+1. In the last commit of the work, not in a commit of its own:
+   - Set the new version in the root `Cargo.toml`, and run `cargo check` to update `Cargo.lock`.
+   - Rename **Unreleased** to `[X.Y.Z] - YYYY-MM-DD`, and add a new empty **Unreleased** above it.
+2. When the checks pass on `main`, tag that commit: `git tag -a vX.Y.Z -m "vX.Y.Z"`, then push the tag.
+
+Never move or reuse a published tag. If a release is wrong, make a new one.
 
 ## Where code goes
 

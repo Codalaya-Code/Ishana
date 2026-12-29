@@ -10,3 +10,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+ishana-core = { path = "../ishana-core" }
+ishana-protocol = { path = "../ishana-protocol" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
