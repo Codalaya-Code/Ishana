@@ -13,6 +13,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, connect_async};
 
 use crate::common::{SOON, TestKey, TestServer, error_code};
+use crate::live::Numbers;
 
 #[tokio::test]
 async fn one_client_reads_what_another_wrote() {
@@ -122,6 +123,72 @@ async fn bad_messages_get_an_error_and_the_connection_stays_open() {
         assert_eq!(reply["id"], example["id"], "{example}");
         assert_eq!(error_code(&reply), example["code"], "{example}");
     }
+    client.set("/still", json!("works")).await;
+    assert_eq!(client.get("/still").await, json!("works"));
+}
+
+/// Changes a few characters at random.
+fn damage(text: &str, numbers: &mut Numbers) -> String {
+    const ODD: [&str; 14] = [
+        "\"", "{", "}", "[", "]", ":", ",", "\\", "/", "null", "-1e999", "\u{0}", "é", "\\ud800",
+    ];
+    let mut parts: Vec<String> = text.chars().map(String::from).collect();
+    for _ in 0..=numbers.below(3) {
+        let place = numbers.below(parts.len() as u64) as usize;
+        let end = (place + 1 + numbers.below(12) as usize).min(parts.len());
+        match numbers.below(4) {
+            0 => parts[place] = ODD[numbers.below(14) as usize].into(),
+            1 => parts.insert(place, ODD[numbers.below(14) as usize].into()),
+            2 => drop(parts.drain(place..end)),
+            _ => parts.extend_from_within(place..end),
+        }
+        if parts.is_empty() {
+            break;
+        }
+    }
+    parts.concat()
+}
+
+/// Every damaged message gets one answer, whatever is wrong with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_messages_never_break_the_server() {
+    const MESSAGES: [&str; 11] = [
+        r#"{"id":1,"op":"auth","version":1,"key":"abc"}"#,
+        r#"{"id":2,"op":"get","path":"/users/user_1"}"#,
+        r#"{"id":3,"op":"set","path":"/users/user_1","value":{"name":"John","age":25.5}}"#,
+        r#"{"id":4,"op":"set","path":"/list","value":[1,null,{"a":[]},"text"]}"#,
+        r#"{"id":5,"op":"set","path":"/users/time","value":{".sv":"timestamp"}}"#,
+        r#"{"id":6,"op":"update","path":"/users","values":{"a":null,"b":{"c":true}}}"#,
+        r#"{"id":7,"op":"delete","path":"/users/user_1/name"}"#,
+        r#"{"id":8,"op":"subscribe","path":"/"}"#,
+        r#"{"id":9,"op":"unsubscribe","sub":1}"#,
+        r#"{"id":10,"op":"onDisconnect","action":"set","path":"/users/x","value":[1]}"#,
+        r#"{"id":11,"op":"ping"}"#,
+    ];
+    let server = TestServer::start().await;
+    let work = (1..=8).map(|seed| {
+        let client = server.client();
+        async move {
+            let mut client = client.await;
+            let mut numbers = Numbers(seed);
+            for _ in 0..1_500 {
+                let text = MESSAGES[numbers.below(11) as usize];
+                let text = damage(text, &mut numbers);
+                client.send_text(text.clone()).await;
+                loop {
+                    let message = client.receive().await;
+                    if message.get("event").is_none() {
+                        assert!(message["ok"].is_boolean(), "{text}: {message}");
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    future::join_all(work).await;
+    let mut client = server.client().await;
+    // One of the messages may have made the whole database a list.
+    client.set("/", json!(null)).await;
     client.set("/still", json!("works")).await;
     assert_eq!(client.get("/still").await, json!("works"));
 }
