@@ -1,0 +1,20 @@
+# Every setting of the Ishana server, with its default value.
+#
+# Copy this file to ishana.toml, change what you need, and start the server with
+# `ishana-server --config ishana.toml`. You can leave out any setting.
+
+# The address and port to listen on. Until access rules exist, the server only
+# accepts localhost addresses here.
+listen = "127.0.0.1:5656"
+
+[logs]
+# "error", "warn", "info" or "debug".
+level = "info"
+# "text" is for people, "json" is for log collectors.
+format = "text"
+
+[limits]
+# The largest message a client can send, in bytes.
+message_bytes = 1048576
+# The largest reply to a read, in bytes of JSON.
+read_bytes = 16777216

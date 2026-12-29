@@ -1,0 +1,15 @@
+//! The Ishana server: WebSocket connections, the engine, configuration
+//! and logs.
+//!
+//! Each client has a connection task that reads and checks its messages. Valid
+//! requests go through one queue to the engine thread, the only owner of the
+//! data. The engine puts each answer in the client's send queue, which a second
+//! task empties into the connection.
+
+mod config;
+mod connection;
+mod engine;
+mod server;
+
+pub use config::{Config, ConfigError, Limits, LogFormat, LogLevel, Logs};
+pub use server::{Server, ServerError, StartError, Timings};
