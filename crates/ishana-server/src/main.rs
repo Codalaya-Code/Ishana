@@ -2,18 +2,30 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
-use ishana_server::{Config, LogFormat, LogLevel, Logs, Server};
+use clap::{Parser, Subcommand};
+use ishana_server::{Config, LogFormat, LogLevel, Logs, Server, new_key};
 use tokio::signal;
 use tracing::level_filters::LevelFilter;
 
 /// The Ishana realtime database server.
 #[derive(Parser)]
-#[command(version)]
+#[command(version, args_conflicts_with_subcommands = true)]
 struct Arguments {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// The config file. Without one, the server uses its defaults.
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Make a new access key, and print it with its lines for the config file.
+    NewKey {
+        /// What to call the key in the config file and the logs, such as "web".
+        #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        name: String,
+    },
 }
 
 #[tokio::main]
@@ -28,6 +40,10 @@ async fn main() -> ExitCode {
 }
 
 async fn run(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(Command::NewKey { name }) = arguments.command {
+        print!("{}", new_key(&name)?);
+        return Ok(());
+    }
     let config = match arguments.config {
         Some(path) => Config::read(&path)?,
         None => Config::default(),

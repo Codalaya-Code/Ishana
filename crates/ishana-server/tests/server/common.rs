@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use ishana_server::{Config, Limits, Server, ServerError, Timings};
+use ishana_server::{Config, Limits, Server, ServerError, Timings, new_key};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -32,7 +32,16 @@ impl TestServer {
             limits,
             ..Config::default()
         };
-        let server = Server::bind(&config).await.unwrap().with_timings(timings);
+        Self::start_config(&config, timings).await
+    }
+
+    /// Accepts only these keys.
+    pub async fn start_with_keys(keys: &[&TestKey]) -> Self {
+        Self::start_config(&with_keys(keys), Timings::default()).await
+    }
+
+    pub async fn start_config(config: &Config, timings: Timings) -> Self {
+        let server = Server::bind(config).await.unwrap().with_timings(timings);
         let address = server.address().to_string();
         let (stop, stopped) = oneshot::channel();
         let running = tokio::spawn(server.run(async {
@@ -54,12 +63,47 @@ impl TestServer {
     }
 
     pub async fn client(&self) -> Client {
+        self.sign_in(json!({ "op": "auth", "version": 1 })).await
+    }
+
+    pub async fn client_with(&self, key: &TestKey) -> Client {
+        self.sign_in(json!({ "op": "auth", "version": 1, "key": key.secret }))
+            .await
+    }
+
+    async fn sign_in(&self, auth: Value) -> Client {
         let mut client = self.connect().await;
-        let reply = client.ask(json!({ "op": "auth", "version": 1 })).await;
+        let reply = client.ask(auth).await;
         assert_eq!(reply["ok"], json!(true));
         assert_eq!(reply["version"], json!(1));
         client
     }
+}
+
+/// An access key, made in the same way as an owner makes one.
+pub struct TestKey {
+    pub secret: String,
+    /// Its lines in the config file.
+    pub entry: String,
+}
+
+impl TestKey {
+    pub fn new(name: &str, read: &[&str], write: &[&str]) -> Self {
+        let text = new_key(name).unwrap();
+        let secret = text.lines().find(|line| line.starts_with("ishana_"));
+        let entry = &text[text.find("[[keys]]").unwrap()..];
+        Self {
+            secret: secret.unwrap().into(),
+            entry: entry
+                .replace("read = []", &format!("read = {read:?}"))
+                .replace("write = []", &format!("write = {write:?}")),
+        }
+    }
+}
+
+pub fn with_keys(keys: &[&TestKey]) -> Config {
+    let entries: String = keys.iter().map(|key| key.entry.as_str()).collect();
+    Config::parse(&format!("listen = \"127.0.0.1:0\"\n{entries}")).unwrap()
 }
 
 pub struct Client {

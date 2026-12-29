@@ -363,10 +363,10 @@ async fn disconnect_writes_can_be_replaced_cancelled_and_skipped() {
 }
 
 /// Small numbers that look random but are the same in every run.
-struct Numbers(u64);
+pub struct Numbers(pub u64);
 
 impl Numbers {
-    fn below(&mut self, limit: u64) -> u64 {
+    pub fn below(&mut self, limit: u64) -> u64 {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -374,7 +374,7 @@ impl Numbers {
         (self.0 >> 33) % limit
     }
 
-    fn path(&mut self) -> String {
+    pub fn path(&mut self) -> String {
         let depth = self.below(4);
         let keys: String = (0..depth).map(|_| format!("/k{}", self.below(3))).collect();
         if keys.is_empty() { "/".into() } else { keys }

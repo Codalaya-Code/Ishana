@@ -18,6 +18,7 @@ use tracing::debug;
 
 use crate::config::Limits;
 use crate::engine::Job;
+use crate::keys::KeyHash;
 use crate::server::Timings;
 
 /// Replies up to this size are turned into JSON in the connection's own task.
@@ -35,6 +36,8 @@ pub(crate) type Slot = OwnedSemaphorePermit;
 pub(crate) struct Client {
     /// Tells clients apart.
     pub number: u64,
+    /// The key it signed in with, or `None` before that and in open mode.
+    pub key: Option<KeyHash>,
     queue: mpsc::Sender<Outgoing>,
     too_slow: Arc<Notify>,
 }
@@ -59,6 +62,7 @@ impl Client {
         let (queue, outgoing) = mpsc::channel(limits.waiting_messages);
         let client = Self {
             number,
+            key: None,
             queue,
             too_slow: Arc::new(Notify::new()),
         };

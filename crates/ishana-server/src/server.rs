@@ -23,11 +23,12 @@ use crate::config::{Config, Limits};
 use crate::connection::{self, Context};
 use crate::demo;
 use crate::engine::{self, Job};
+use crate::keys::Keys;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
     #[error(
-        "cannot listen on {0}: there are no access rules yet, so only localhost addresses such as 127.0.0.1 are allowed"
+        "cannot listen on {0}: open mode only allows localhost addresses such as 127.0.0.1. Use access keys to listen on others"
     )]
     NotLocal(SocketAddr),
     #[error("cannot listen on {address}: {error}")]
@@ -77,6 +78,7 @@ impl Default for Timings {
 pub struct Server {
     listener: TcpListener,
     address: SocketAddr,
+    keys: Arc<Keys>,
     limits: Limits,
     timings: Timings,
     jobs: mpsc::Sender<Job>,
@@ -86,6 +88,7 @@ pub struct Server {
 /// What every connection shares.
 struct Shared {
     jobs: mpsc::Sender<Job>,
+    keys: watch::Receiver<Arc<Keys>>,
     stopping: watch::Receiver<bool>,
     /// Every connection holds a copy, so the server knows when all are gone.
     open: mpsc::Sender<Infallible>,
@@ -97,7 +100,7 @@ struct Shared {
 impl Server {
     pub async fn bind(config: &Config) -> Result<Self, StartError> {
         let address = config.listen;
-        if !address.ip().is_loopback() {
+        if config.keys.is_open() && !address.ip().is_loopback() {
             return Err(StartError::NotLocal(address));
         }
         let failed = |error| StartError::Listen { address, error };
@@ -107,6 +110,7 @@ impl Server {
         Ok(Self {
             listener,
             address,
+            keys: Arc::new(config.keys.clone()),
             limits: config.limits,
             timings: Timings::default(),
             jobs,
@@ -131,27 +135,33 @@ impl Server {
         // If the engine panics, `ended` is dropped, and `engine` gets an error.
         let (ended, mut engine) = oneshot::channel();
         let (waiting, limits) = (self.waiting, self.limits);
+        let keys = Arc::clone(&self.keys);
+        let open_mode = keys.is_open();
+        let (_keep, current_keys) = watch::channel(Arc::clone(&keys));
         thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                engine::run(waiting, limits);
+                engine::run(waiting, keys, limits);
                 let _ = ended.send(());
             })
             .map_err(|_| ServerError::Engine)?;
         let (stopper, mut stopping) = watch::channel(false);
         let (open, mut all_closed) = mpsc::channel(1);
-        let app = Router::new()
+        let mut routes = Router::new()
             .route("/ws", any(connect))
-            .route("/health", get(async || "ok"))
-            .merge(demo::routes())
-            .with_state(Arc::new(Shared {
-                jobs: self.jobs,
-                stopping: stopping.clone(),
-                open,
-                limits: self.limits,
-                timings: self.timings,
-                connections: AtomicU64::new(0),
-            }));
+            .route("/health", get(async || "ok"));
+        if open_mode {
+            routes = routes.merge(demo::routes());
+        }
+        let app = routes.with_state(Arc::new(Shared {
+            jobs: self.jobs,
+            keys: current_keys,
+            stopping: stopping.clone(),
+            open,
+            limits: self.limits,
+            timings: self.timings,
+            connections: AtomicU64::new(0),
+        }));
         // Small messages should leave at once instead of waiting for more.
         let listener = self.listener.tap_io(|stream| {
             let _ = stream.set_nodelay(true);
@@ -162,11 +172,18 @@ impl Server {
                 .into_future(),
         );
         info!("listening on ws://{address}/ws", address = self.address);
-        info!(
-            "try the demo at http://{address}/demo",
-            address = self.address
-        );
-        warn!("open mode: any program on this computer can read and change the data");
+        if open_mode {
+            info!(
+                "try the demo at http://{address}/demo",
+                address = self.address
+            );
+            warn!("open mode: any program on this computer can read and change the data");
+        } else {
+            info!("{count} access keys", count = self.keys.count());
+        }
+        if !self.address.ip().is_loopback() {
+            warn!("other computers can connect, so provide HTTPS with a proxy to keep keys secret");
+        }
         warn!("data is kept in memory only, and is lost when the server stops");
 
         tokio::select! {
@@ -201,7 +218,8 @@ async fn connect(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    if !is_local_page(&headers) {
+    // With keys, a page can do nothing without one, wherever it comes from.
+    if shared.keys.borrow().is_open() && !is_local_page(&headers) {
         warn!("refused a connection from a web page that is not on localhost");
         let message = "only pages on localhost can connect in open mode";
         return (StatusCode::FORBIDDEN, message).into_response();
@@ -209,6 +227,7 @@ async fn connect(
     let context = Context {
         number: shared.connections.fetch_add(1, Ordering::Relaxed) + 1,
         jobs: shared.jobs.clone(),
+        keys: shared.keys.clone(),
         stopping: shared.stopping.clone(),
         limits: shared.limits,
         timings: shared.timings,

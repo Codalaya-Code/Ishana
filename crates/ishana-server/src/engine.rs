@@ -3,16 +3,18 @@
 //! It has a thread of its own. As a task among the connections, it would keep
 //! them from sending its answers while it works through a long queue.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use ishana_core::{Change, Database, Edit, Path, Watchers, Write, WriteError};
+use ishana_core::{Access, Change, Database, Edit, Forbidden, Path, Watchers, Write, WriteError};
 use ishana_protocol::{Error, ErrorCode, Reply, Success};
 use tokio::sync::mpsc;
 use tracing::debug;
 
 use crate::client::{Client, Data, Event, Slot};
 use crate::config::Limits;
+use crate::keys::Keys;
 use crate::server::unix_time;
 
 /// How many requests can wait for the engine. When the queue is full,
@@ -46,11 +48,12 @@ pub(crate) enum Command {
 }
 
 /// Runs jobs one at a time, until nothing can send any more.
-pub(crate) fn run(mut jobs: mpsc::Receiver<Job>, limits: Limits) {
+pub(crate) fn run(mut jobs: mpsc::Receiver<Job>, keys: Arc<Keys>, limits: Limits) {
     let mut engine = Engine {
         database: Database::new(),
         watchers: Watchers::new(),
         clients: HashMap::new(),
+        keys,
         limits,
     };
     while let Some(job) = jobs.blocking_recv() {
@@ -74,6 +77,7 @@ struct Engine {
     watchers: Watchers<Watcher>,
     /// Clients that have a subscription or an `onDisconnect` write.
     clients: HashMap<u64, State>,
+    keys: Arc<Keys>,
     limits: Limits,
 }
 
@@ -97,11 +101,11 @@ impl Engine {
         let result = match command {
             // This copies nothing. The value is turned into JSON by the
             // connection.
-            Command::Get(path) => Ok(Success::Read {
+            Command::Get(path) => self.check_read(client, &path).map(|()| Success::Read {
                 rev: self.database.revision(),
                 value: self.value(&path),
             }),
-            Command::Write(edit) => self.write(edit).map(|write| {
+            Command::Write(edit) => self.write(client, edit).map(|write| {
                 change = write.change;
                 Success::Written {
                     rev: write.revision,
@@ -143,7 +147,26 @@ impl Engine {
         self.database.get(path).cloned()
     }
 
-    fn write(&mut self, edit: Edit) -> Result<Write, Error> {
+    /// What a client can do. With a key that is no longer valid, nothing.
+    fn access(&self, client: &Client) -> Cow<'_, Access> {
+        match self.keys.access(client.key.as_ref()) {
+            Some(access) => Cow::Borrowed(access),
+            None => Cow::Owned(Access::default()),
+        }
+    }
+
+    fn check_read(&self, client: &Client, path: &Path) -> Result<(), Error> {
+        if self.access(client).can_read(path) {
+            return Ok(());
+        }
+        let message = format!("no read access to {path}");
+        Err(Error::new(ErrorCode::Forbidden, message))
+    }
+
+    fn write(&mut self, client: &Client, edit: Edit) -> Result<Write, Error> {
+        self.database
+            .check(&edit, &self.access(client))
+            .map_err(forbidden)?;
         self.database.advance_time(unix_time());
         self.database
             .apply(edit)
@@ -185,6 +208,7 @@ impl Engine {
     }
 
     fn subscribe(&mut self, client: &Client, path: Path) -> Result<Success<Data>, Error> {
+        self.check_read(client, &path)?;
         let limit = self.limits.subscriptions;
         let state = self.state(client);
         if state.subs.len() >= limit {
@@ -214,6 +238,10 @@ impl Engine {
     }
 
     fn on_disconnect(&mut self, client: &Client, edit: Edit) -> Result<Success<Data>, Error> {
+        // The rest is checked when it runs, because the data can change.
+        if !self.access(client).can_write(edit.path()) {
+            return Err(forbidden(Forbidden(edit.path().clone())));
+        }
         let limit = self.limits.on_disconnect;
         let writes = &mut self.state(client).on_disconnect;
         let others = writes.iter().filter(|old| old.path() != edit.path());
@@ -232,7 +260,7 @@ impl Engine {
         };
         forget_subs(&mut self.watchers, client, &mut state);
         for edit in state.on_disconnect {
-            match self.write(edit) {
+            match self.write(&state.client, edit) {
                 Ok(write) => {
                     if let Some(change) = write.change {
                         self.publish(&change);
@@ -251,6 +279,10 @@ fn forget_subs(watchers: &mut Watchers<Watcher>, client: u64, state: &mut State)
     for (sub, path) in std::mem::take(&mut state.subs) {
         watchers.remove(&path, &Watcher { client, sub });
     }
+}
+
+fn forbidden(error: Forbidden) -> Error {
+    Error::new(ErrorCode::Forbidden, error.to_string())
 }
 
 fn write_error(error: &WriteError) -> Error {

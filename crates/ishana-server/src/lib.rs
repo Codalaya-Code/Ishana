@@ -11,7 +11,9 @@ mod config;
 mod connection;
 mod demo;
 mod engine;
+mod keys;
 mod server;
 
 pub use config::{Config, ConfigError, Limits, LogFormat, LogLevel, Logs};
+pub use keys::{Keys, new_key};
 pub use server::{Server, ServerError, StartError, Timings};

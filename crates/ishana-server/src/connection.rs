@@ -18,6 +18,7 @@ use tracing::debug;
 use crate::client::{Client, Slot, Writer};
 use crate::config::Limits;
 use crate::engine::{Command, Job};
+use crate::keys::{KeyHash, Keys};
 use crate::server::{Timings, unix_time};
 
 /// How many requests of one client can be unanswered. The server reads no
@@ -29,6 +30,7 @@ const SLOTS: u32 = 100;
 pub(crate) struct Context {
     pub number: u64,
     pub jobs: mpsc::Sender<Job>,
+    pub keys: watch::Receiver<Arc<Keys>>,
     /// Becomes true when the server shuts down.
     pub stopping: watch::Receiver<bool>,
     pub limits: Limits,
@@ -59,7 +61,7 @@ pub(crate) async fn run(socket: WebSocket, context: Context) {
         timings: context.timings,
     };
     let mut writer = tokio::spawn(writer.run());
-    let reader = Reader {
+    let mut reader = Reader {
         client,
         slots: Arc::new(Semaphore::new(SLOTS as usize)),
         context: &context,
@@ -99,7 +101,11 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    async fn read(&self, stream: &mut SplitStream<WebSocket>, writer: &mut JoinHandle<()>) -> End {
+    async fn read(
+        &mut self,
+        stream: &mut SplitStream<WebSocket>,
+        writer: &mut JoinHandle<()>,
+    ) -> End {
         let deadline = Instant::now() + self.context.timings.auth;
         let mut stopping = self.context.stopping.clone();
         let mut signed_in = false;
@@ -133,8 +139,12 @@ impl Reader<'_> {
                     return refused;
                 }
             } else {
-                match sign_in(&text) {
-                    Ok(id) => {
+                let keys = Arc::clone(&self.context.keys.borrow());
+                match sign_in(&text, &keys) {
+                    Ok((id, key)) => {
+                        let name = key.as_ref().and_then(|key| keys.name(key));
+                        debug!(connection = self.context.number, key = name, "signed in");
+                        self.client.key = key;
                         let welcome = Success::Welcome {
                             version: VERSION,
                             time: unix_time(),
@@ -201,8 +211,8 @@ pub(crate) async fn stopped(stopping: &mut watch::Receiver<bool>) {
     let _ = stopping.wait_for(|stopping| *stopping).await;
 }
 
-/// Checks the first message and returns its `id`.
-fn sign_in(text: &str) -> Result<u64, Refused> {
+/// Checks the first message. Returns its `id`, and which key it has.
+fn sign_in(text: &str, keys: &Keys) -> Result<(u64, Option<KeyHash>), Refused> {
     let required = |id| Refused {
         id,
         error: Error::new(
@@ -216,8 +226,21 @@ fn sign_in(text: &str) -> Result<u64, Refused> {
             id: Some(request.id),
             error: Error::unsupported_version(),
         }),
-        // The server is always in open mode for now, so the key is ignored.
-        Operation::Auth { .. } => Ok(request.id),
+        Operation::Auth { .. } if keys.is_open() => Ok((request.id, None)),
+        Operation::Auth { key, .. } => {
+            let hash = key.as_deref().map(KeyHash::of);
+            if hash.is_some() && keys.access(hash.as_ref()).is_some() {
+                return Ok((request.id, hash));
+            }
+            let message = match hash {
+                Some(_) => "the access key is not valid",
+                None => "this server needs an access key",
+            };
+            Err(Refused {
+                id: Some(request.id),
+                error: Error::new(ErrorCode::AuthFailed, message),
+            })
+        }
         _ => Err(required(Some(request.id))),
     }
 }

@@ -6,14 +6,28 @@ use std::{fs, io};
 
 use serde::Deserialize;
 
-/// The server's settings. Anything left out of the file keeps its default.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+use crate::keys::{KeyEntry, Keys, hide_keys};
+
+/// The server's settings. The default is open mode on localhost.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// The address and port to listen on.
     pub listen: SocketAddr,
+    pub keys: Keys,
     pub logs: Logs,
     pub limits: Limits,
+}
+
+/// The config file. Anything left out keeps its default, except that open mode
+/// must be asked for.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct File {
+    listen: SocketAddr,
+    open: bool,
+    keys: Vec<KeyEntry>,
+    logs: Logs,
+    limits: Limits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -62,24 +76,29 @@ pub enum ConfigError {
     #[error("cannot read {}: {error}", path.display())]
     Read { path: PathBuf, error: io::Error },
     #[error("{} is not valid: {error}", path.display())]
-    Invalid {
-        path: PathBuf,
-        error: Box<toml::de::Error>,
-    },
-    #[error("{} is not valid: limits.{name} must be at least {smallest}", path.display())]
-    LimitTooSmall {
-        path: PathBuf,
-        name: &'static str,
-        smallest: usize,
-    },
+    Invalid { path: PathBuf, error: String },
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             listen: (Ipv4Addr::LOCALHOST, 5656).into(),
+            keys: Keys::open(),
             logs: Logs::default(),
             limits: Limits::default(),
+        }
+    }
+}
+
+impl Default for File {
+    fn default() -> Self {
+        let config = Config::default();
+        Self {
+            listen: config.listen,
+            open: false,
+            keys: Vec::new(),
+            logs: config.logs,
+            limits: config.limits,
         }
     }
 }
@@ -102,11 +121,17 @@ impl Config {
             path: path.into(),
             error,
         })?;
-        let config: Self = toml::from_str(&text).map_err(|error| ConfigError::Invalid {
+        Self::parse(&text).map_err(|error| ConfigError::Invalid {
             path: path.into(),
-            error: Box::new(error),
-        })?;
-        let limits = config.limits;
+            error,
+        })
+    }
+
+    /// Reads the text of a config file. The error is for its owner, and never
+    /// shows a key.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: File = toml::from_str(text).map_err(|error| hide_keys(&error.to_string()))?;
+        let limits = file.limits;
         for (name, limit, smallest) in [
             // Smaller ones leave no room for `auth` and for errors.
             ("message_bytes", limits.message_bytes, 1024),
@@ -115,14 +140,30 @@ impl Config {
             ("waiting_messages", limits.waiting_messages, 1000),
         ] {
             if limit < smallest {
-                return Err(ConfigError::LimitTooSmall {
-                    path: path.into(),
-                    name,
-                    smallest,
-                });
+                return Err(format!("limits.{name} must be at least {smallest}"));
             }
         }
-        Ok(config)
+        let keys = match (file.open, file.keys.is_empty()) {
+            (true, true) => Keys::open(),
+            (false, false) => Keys::from_entries(file.keys).map_err(|error| hide_keys(&error))?,
+            (true, false) => {
+                return Err("open mode ignores keys, so remove either `open` or the keys".into());
+            }
+            (false, true) => {
+                return Err(
+                    "nobody could connect. Add an access key, which `ishana-server \
+                            new-key` makes, or set `open = true` to let every program on this \
+                            computer in"
+                        .into(),
+                );
+            }
+        };
+        Ok(Self {
+            listen: file.listen,
+            keys,
+            logs: file.logs,
+            limits,
+        })
     }
 }
 
@@ -130,24 +171,80 @@ impl Config {
 mod tests {
     use super::*;
 
+    const HASH: &str = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    /// A `[[keys]]` entry whose hash starts with this digit.
+    fn key(name: &str, digit: char, paths: &str) -> String {
+        let hash = HASH.replace(":b", &format!(":{digit}"));
+        format!("[[keys]]\nname = \"{name}\"\nhash = \"{hash}\"\n{paths}\n")
+    }
+
     #[test]
-    fn an_empty_file_gives_the_defaults() {
-        assert_eq!(toml::from_str::<Config>("").unwrap(), Config::default());
+    fn a_file_can_leave_everything_out_but_the_mode() {
+        assert_eq!(Config::parse("open = true"), Ok(Config::default()));
+        let error = Config::parse("").unwrap_err();
+        assert!(error.contains("open = true"), "{error}");
+        assert_eq!(Config::parse("open = false").unwrap_err(), error);
     }
 
     #[test]
     fn the_example_file_shows_the_defaults() {
         let example = include_str!("../../../ishana.example.toml");
-        assert_eq!(
-            toml::from_str::<Config>(example).unwrap(),
-            Config::default()
-        );
+        assert_eq!(Config::parse(example), Ok(Config::default()));
     }
 
     #[test]
     fn unknown_settings_are_refused() {
         for text in ["lisen = \"127.0.0.1:1\"", "[logs]\nlevle = \"info\""] {
-            assert!(toml::from_str::<Config>(text).is_err());
+            let error = Config::parse(&format!("open = true\n{text}")).unwrap_err();
+            assert!(error.contains("unknown field"), "{error}");
+        }
+    }
+
+    #[test]
+    fn mistakes_in_keys_are_explained() {
+        let read = "read = [\"/a\"]";
+        let good = key("web", 'b', read);
+        assert_eq!(Config::parse(&good).unwrap().keys.count(), 1);
+        for (text, expected) in [
+            (format!("open = true\n{good}"), "open mode ignores keys"),
+            (key("", 'b', read), "no name"),
+            (
+                good.clone() + &key("web", 'c', read),
+                "two keys with the name \"web\"",
+            ),
+            (
+                good.clone() + &key("app", 'b', read),
+                "\"web\" and \"app\" have the same hash",
+            ),
+            (key("web", 'x', read), "the hash of key \"web\""),
+            (key("web", 'b', ""), "no paths"),
+            (key("web", 'b', "read = [\"a\"]"), "must start with"),
+            (key("web", 'b', "write = [\"/a/\"]"), "in write, \"/a/\""),
+            (key("web", 'b', "raed = [\"/a\"]"), "unknown field `raed`"),
+        ] {
+            let error = Config::parse(&text).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    /// Wherever someone pastes a key by mistake.
+    #[test]
+    fn errors_never_show_a_key() {
+        let secret = "0123456789abcdef";
+        let read = "read = [\"/a\"]";
+        for text in [
+            key("web", 'b', read).replace(HASH, &format!("ishana_{secret}")),
+            key("web", 'b', read).replace("ba7816", &format!("ishana_{secret}")),
+            key("web", 'b', &format!("key = \"ishana_{secret}\"")),
+            key("web", 'b', &format!("read = \"ishana_{secret}\"")),
+            key("web", 'b', &format!("read = [\"ishana_{secret}\"]")),
+            key(&format!("ishana_{secret}"), 'b', ""),
+            format!("ishana_{secret}"),
+            format!("open = \"ishana_{secret}"),
+        ] {
+            let error = Config::parse(&text).unwrap_err();
+            assert!(!error.contains(secret), "{error}");
         }
     }
 }

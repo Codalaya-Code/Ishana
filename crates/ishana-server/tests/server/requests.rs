@@ -461,7 +461,7 @@ async fn only_local_pages_can_connect() {
 }
 
 /// Asks for a page and returns the whole response as text.
-async fn fetch(server: &TestServer, path: &str) -> String {
+pub async fn fetch(server: &TestServer, path: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let mut stream = TcpStream::connect(&server.address).await.unwrap();

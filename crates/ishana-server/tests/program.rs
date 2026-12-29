@@ -33,15 +33,18 @@ fn it_reports_its_version() {
 
 #[test]
 fn bad_config_files_are_explained() {
-    let error = refusal("misspelled", "lisen = \"127.0.0.1:0\"\n");
+    let error = refusal("misspelled", "open = true\nlisen = \"127.0.0.1:0\"\n");
     assert!(error.contains("misspelled.toml"), "{error}");
     assert!(error.contains("unknown field `lisen`"), "{error}");
 
-    let error = refusal("small", "[limits]\nread_bytes = 0\n");
+    let error = refusal("small", "open = true\n[limits]\nread_bytes = 0\n");
     assert!(error.contains("limits.read_bytes"), "{error}");
 
-    let error = refusal("public", "listen = \"0.0.0.0:0\"\n");
-    assert!(error.contains("only localhost"), "{error}");
+    let error = refusal("public", "open = true\nlisten = \"0.0.0.0:0\"\n");
+    assert!(error.contains("only allows localhost"), "{error}");
+
+    let error = refusal("no_mode", "listen = \"127.0.0.1:0\"\n");
+    assert!(error.contains("nobody could connect"), "{error}");
 
     let missing = program().args(["--config", "missing.toml"]).output();
     let missing = missing.unwrap();
@@ -53,7 +56,7 @@ fn bad_config_files_are_explained() {
 #[cfg(unix)]
 #[test]
 fn it_starts_and_stops() {
-    let text = "listen = \"127.0.0.1:0\"\n[logs]\nformat = \"json\"\n";
+    let text = "open = true\nlisten = \"127.0.0.1:0\"\n[logs]\nformat = \"json\"\n";
     for signal in ["-TERM", "-INT"] {
         let mut server = program()
             .arg("--config")

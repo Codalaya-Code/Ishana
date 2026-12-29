@@ -3,9 +3,23 @@
 # Copy this file to ishana.toml, change what you need, and start the server with
 # `ishana-server --config ishana.toml`. You can leave out any setting.
 
-# The address and port to listen on. Until access rules exist, the server only
-# accepts localhost addresses here.
+# The address and port to listen on. In open mode, only localhost addresses are
+# accepted. For any other address, put a proxy that provides HTTPS in front.
 listen = "127.0.0.1:5656"
+
+# Open mode, for local development: every program on this computer can read and
+# change everything. To use access keys, remove this line and add keys as below.
+open = true
+
+# `ishana-server new-key web` makes a key and prints these lines for it. A path
+# opens everything below it, and "/" opens the whole database. Everything else is
+# refused, and being allowed to write does not include being allowed to read.
+#
+# [[keys]]
+# name = "web"
+# hash = "sha256:..."
+# read = ["/public", "/status"]
+# write = ["/public/chat"]
 
 [logs]
 # "error", "warn", "info" or "debug".
