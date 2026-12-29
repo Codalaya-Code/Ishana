@@ -4,6 +4,11 @@ Every change worth knowing about, newest first. The rules for versions and entri
 
 ## [Unreleased]
 
+### Changed
+
+- The server and `ishana-core` are now licensed under Apache-2.0 instead of AGPL-3.0-only. Version 0.1.0 stays under AGPL-3.0-only.
+- Contributors sign off each commit with `git commit -s`, instead of signing a contributor agreement. [How to sign off](./CONTRIBUTING.md#license-and-sign-off).
+
 ## [0.1.0] - 2026-12-29
 
 The first release: a realtime database in memory, with live updates and access keys. Data is lost when the server stops. The [release notes](./docs/releases/0.1.0.md) have a shorter summary and the known limits.

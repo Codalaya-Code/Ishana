@@ -40,7 +40,7 @@ while waiting:
             if any(kind["kind"] is None for kind in need["dep_kinds"])
         ]
 
-print("Ishana is licensed under the GNU AGPL, version 3 only: see LICENSE.")
+print("Ishana is licensed under the Apache License, version 2.0: see LICENSE.")
 print("Its binary also contains the software below, under these licenses.\n")
 
 sysroot = pathlib.Path(run("rustc", "--print", "sysroot").strip())

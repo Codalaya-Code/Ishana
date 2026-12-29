@@ -63,9 +63,9 @@ The database logic stays separate from the network code, so it can be tested wit
 
 | Crate | Holds | License |
 |---|---|---|
-| `ishana-core` | Paths, the JSON tree, operations, subscription matching, and access checks; no network or async code | AGPL-3.0-only |
+| `ishana-core` | Paths, the JSON tree, operations, subscription matching, and access checks; no network or async code | Apache-2.0 |
 | `ishana-protocol` | Message types and error codes | MIT OR Apache-2.0 |
-| `ishana-server` | WebSocket connections, the engine task, configuration, and logs | AGPL-3.0-only |
+| `ishana-server` | WebSocket connections, the engine task, configuration, and logs | Apache-2.0 |
 
 ### Protocol
 
@@ -106,7 +106,7 @@ A milestone is closed only when its "finished when" test passes.
 - [x] Add MIT and Apache-2.0 license files to `ishana-protocol`
 - [x] Run formatting, lint, and test checks on every pull request and every push to `main`
 - [x] Record the approved decisions in `docs/decisions`
-- [ ] Publish `CONTRIBUTING.md` and the contributor agreement
+- [x] Publish `CONTRIBUTING.md`, with a sign-off on each commit instead of a contributor agreement
 
 **Finished when** the checks pass on `main`. Until v0.1.0, work goes straight to `main`.
 

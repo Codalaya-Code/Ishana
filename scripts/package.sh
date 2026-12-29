@@ -29,7 +29,7 @@ All data is lost when the server stops. Do not use it in production yet.
 ishana-server             the server
 ishana.example.toml       every setting, with its default value
 ishana.js                 a small JavaScript client (MIT OR Apache-2.0)
-LICENSE                   the server's license (AGPL-3.0-only)
+LICENSE                   the server's license (Apache-2.0)
 THIRD-PARTY-LICENSES.txt  licenses of the libraries inside the server
 
 Docs    https://github.com/Codalaya-Code/Ishana/tree/v$version/docs

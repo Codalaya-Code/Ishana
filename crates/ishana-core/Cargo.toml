@@ -1,7 +1,7 @@
 [package]
 name = "ishana-core"
 description = "The Ishana data engine: paths, the JSON tree, subscriptions and access checks"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

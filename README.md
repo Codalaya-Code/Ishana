@@ -6,7 +6,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/Codalaya-Code/Ishana?color=blue)](https://github.com/Codalaya-Code/Ishana/releases/latest)
 [![CI](https://github.com/Codalaya-Code/Ishana/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Codalaya-Code/Ishana/actions/workflows/ci.yml)
-[![Server license: AGPL-3.0-only](https://img.shields.io/badge/server%20license-AGPL--3.0--only-blue.svg)](#license)
+[![Server license: Apache-2.0](https://img.shields.io/badge/server%20license-Apache--2.0-blue.svg)](#license)
 ![Status: beta, not for production](https://img.shields.io/badge/status-beta%2C%20not%20for%20production-orange.svg)
 
 [Quickstart](#quickstart) · [Docs](./docs/README.md) · [Why Ishana?](#why-ishana) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Contributing](#contributing) · [License](#license)
@@ -232,20 +232,22 @@ It is early, so this is a good time to influence the design.
 2. [Open an issue](https://github.com/Codalaya-Code/Ishana/issues) if something breaks, is missing, or could be better. Please do this before you start on any code.
 3. Star or watch the repository to follow progress.
 
-Experience with Rust, database engines, realtime systems, or developer tools is especially useful. See the draft [contribution guidelines](./CONTRIBUTING.md).
+Experience with Rust, database engines, realtime systems, or developer tools is especially useful. See the [contribution guidelines](./CONTRIBUTING.md).
 
-Before your first code contribution is merged, you will be asked to sign a contributor agreement. It allows Codalaya to distribute your contribution as part of Ishana, both under the open-source licenses below and under commercial terms.
+There is no contributor agreement to sign. Contributions use the licenses below, and you [sign off each commit](./CONTRIBUTING.md#license-and-sign-off) with `git commit -s`.
 
 ## License
 
 | Part | License |
 |---|---|
-| Ishana server | [GNU AGPL v3.0](./LICENSE) (`AGPL-3.0-only`) |
+| Ishana server | [Apache License 2.0](./LICENSE) (`Apache-2.0`) |
 | Protocol library and client SDKs | MIT or Apache-2.0, at your option (`MIT OR Apache-2.0`) |
 
-You are free to use, study, modify, and distribute the server under the terms of the AGPL. If you modify it and let users interact with your version over a network, Section 13 of the license requires you to offer those users its corresponding source code. See [LICENSE](./LICENSE) for the complete terms.
+You are free to use, modify, and distribute the server, including in closed-source and commercial products. If you distribute it, keep the license and copyright notices, and mark the files you changed. See [LICENSE](./LICENSE) for the complete terms.
 
-The protocol library and SDKs use permissive licenses so that you can include them in your own applications, including closed-source ones.
+Version 0.1.0 was released under the GNU AGPL v3.0, and that release keeps its license. Later versions use Apache-2.0.
+
+You can also include the protocol library and SDKs in your own applications, including closed-source ones.
 
 ---
 

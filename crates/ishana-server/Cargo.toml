@@ -1,7 +1,7 @@
 [package]
 name = "ishana-server"
 description = "The Ishana realtime database server"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

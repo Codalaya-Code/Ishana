@@ -1,8 +1,5 @@
 # Contributing to Ishana
 
-> [!NOTE]
-> This is a draft. The contributor agreement is not ready yet, so we cannot merge outside code until it is published.
-
 ## Before you write code
 
 1. Read the [Phase 1 plan](./phase-1-plan.md) and the [recorded decisions](./docs/decisions/README.md).
@@ -30,6 +27,7 @@ cargo test --workspace --locked
 - Add tests for new behaviour and for bug fixes.
 - Add a line to the [changelog](#versions-and-changelog). Leave the version number alone.
 - Changes to an accepted decision need a new record in `docs/decisions`.
+- [Sign off](#license-and-sign-off) every commit with `git commit -s`.
 
 ## Versions and changelog
 
@@ -58,10 +56,27 @@ Never move or reuse a published tag. If a release is wrong, make a new one.
 
 | Crate | Holds | License |
 |---|---|---|
-| `ishana-core` | Data engine, with no network or async code | AGPL-3.0-only |
+| `ishana-core` | Data engine, with no network or async code | Apache-2.0 |
 | `ishana-protocol` | Message types and error codes | MIT OR Apache-2.0 |
-| `ishana-server` | Connections, configuration and logs | AGPL-3.0-only |
+| `ishana-server` | Connections, configuration and logs | Apache-2.0 |
 
-## Contributor agreement
+## License and sign-off
 
-Before your first contribution is merged, you will be asked to sign a contributor agreement. It allows Codalaya to distribute your contribution as part of Ishana, both under the open-source licenses above and under commercial terms.
+There is no contributor agreement to sign, and you keep the copyright to your work. Your contribution is licensed under the license of the part it changes:
+
+- `ishana-protocol` and the JavaScript client, `ishana.js`: MIT OR Apache-2.0
+- Everything else: Apache-2.0
+
+Sign off each commit to confirm the [Developer Certificate of Origin](https://developercertificate.org), which says that you have the right to submit the work under that license:
+
+```bash
+git commit -s
+```
+
+This adds a line with the name and email from your Git settings. Both become public with the commit:
+
+```text
+Signed-off-by: Your Name <you@example.com>
+```
+
+If you forgot, `git commit --amend -s` adds it to your last commit.
