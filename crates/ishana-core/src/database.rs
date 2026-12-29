@@ -15,6 +15,55 @@ pub enum WriteError {
     Array(Path),
 }
 
+/// A write whose values are checked and converted, ready to be applied.
+///
+/// Converting a large value takes time, so a server can do it here, before the
+/// write reaches the one place that owns the database.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    path: Path,
+    kind: EditKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum EditKind {
+    /// `None` deletes.
+    Set(Option<Node>),
+    Update(Vec<(Key, Option<Node>)>),
+}
+
+impl Edit {
+    /// See [`Database::set`].
+    pub fn set(path: Path, value: Value) -> Result<Self, ValueError> {
+        let node = Node::from_json(value, path.keys().len())?;
+        Ok(Self {
+            path,
+            kind: EditKind::Set(node),
+        })
+    }
+
+    /// See [`Database::update`].
+    pub fn update(path: Path, values: Map<String, Value>) -> Result<Self, ValueError> {
+        let depth = path.keys().len() + 1;
+        let mut updates = Vec::with_capacity(values.len());
+        for (key, value) in values {
+            updates.push((Key::new(&key)?, Node::from_json(value, depth)?));
+        }
+        Ok(Self {
+            path,
+            kind: EditKind::Update(updates),
+        })
+    }
+
+    /// See [`Database::delete`].
+    pub fn delete(path: Path) -> Self {
+        Self {
+            path,
+            kind: EditKind::Set(None),
+        }
+    }
+}
+
 /// The result of a write that was accepted.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Write {
@@ -114,22 +163,29 @@ impl Database {
 
     /// Replaces the value at a path. Setting `null` deletes it.
     pub fn set(&mut self, path: &Path, value: Value) -> Result<Write, WriteError> {
-        match Node::from_json(value, path.keys().len())? {
-            Some(node) => self.set_node(path, node),
-            None => self.delete(path),
-        }
+        self.apply(Edit::set(path.clone(), value)?)
     }
 
     /// Sets several direct children of a path in one step and leaves its other
     /// children alone. A child set to `null` is deleted.
     pub fn update(&mut self, path: &Path, values: Map<String, Value>) -> Result<Write, WriteError> {
-        let depth = path.keys().len() + 1;
-        let mut updates = Vec::with_capacity(values.len());
-        for (key, value) in values {
-            let key = Key::new(&key).map_err(ValueError::from)?;
-            updates.push((key, Node::from_json(value, depth)?));
-        }
+        self.apply(Edit::update(path.clone(), values)?)
+    }
 
+    /// Makes a write that is already checked.
+    pub fn apply(&mut self, edit: Edit) -> Result<Write, WriteError> {
+        match edit.kind {
+            EditKind::Set(Some(node)) => self.set_node(&edit.path, node),
+            EditKind::Set(None) => self.delete(&edit.path),
+            EditKind::Update(updates) => self.update_nodes(&edit.path, updates),
+        }
+    }
+
+    fn update_nodes(
+        &mut self,
+        path: &Path,
+        mut updates: Vec<(Key, Option<Node>)>,
+    ) -> Result<Write, WriteError> {
         let existing = match self.target(path)? {
             Target::Free(Some(Node::Array(_))) => return Err(WriteError::Array(path.clone())),
             Target::Free(Some(Node::Object(children))) => children,
