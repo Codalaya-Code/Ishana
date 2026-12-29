@@ -9,6 +9,7 @@
 mod client;
 mod config;
 mod connection;
+mod demo;
 mod engine;
 mod server;
 

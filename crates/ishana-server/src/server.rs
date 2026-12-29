@@ -21,6 +21,7 @@ use tracing::{info, warn};
 
 use crate::config::{Config, Limits};
 use crate::connection::{self, Context};
+use crate::demo;
 use crate::engine::{self, Job};
 
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +143,7 @@ impl Server {
         let app = Router::new()
             .route("/ws", any(connect))
             .route("/health", get(async || "ok"))
+            .merge(demo::routes())
             .with_state(Arc::new(Shared {
                 jobs: self.jobs,
                 stopping: stopping.clone(),
@@ -160,6 +162,10 @@ impl Server {
                 .into_future(),
         );
         info!("listening on ws://{address}/ws", address = self.address);
+        info!(
+            "try the demo at http://{address}/demo",
+            address = self.address
+        );
         warn!("open mode: any program on this computer can read and change the data");
         warn!("data is kept in memory only, and is lost when the server stops");
 

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Ishana demo</title>
+    <link rel="stylesheet" href="/demo/style.css">
+    <script type="module" src="/demo/demo.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Ishana demo</h1>
+      <p id="status" role="status">Connecting…</p>
+    </header>
+    <p class="intro">Open this page in a second tab. Everything here changes in both.</p>
+
+    <main>
+      <section aria-labelledby="people-title">
+        <h2 id="people-title">Who is here</h2>
+        <label for="name">Your name</label>
+        <input id="name" maxlength="30" autocomplete="off">
+        <ul id="people"></ul>
+        <p class="note">Close a tab, and the server marks it as gone.</p>
+      </section>
+
+      <section aria-labelledby="slider-title">
+        <h2 id="slider-title">Shared slider</h2>
+        <output id="number" for="slider">50</output>
+        <input id="slider" type="range" min="0" max="100" value="50" aria-labelledby="slider-title">
+        <p class="note">Drag it here and watch the other tab.</p>
+      </section>
+
+      <section class="chat" aria-labelledby="chat-title">
+        <h2 id="chat-title">Chat</h2>
+        <ol id="messages" aria-live="polite"></ol>
+        <form id="form">
+          <label for="text" class="hidden">Message</label>
+          <input id="text" maxlength="500" autocomplete="off" placeholder="Write a message" required>
+          <button>Send</button>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>

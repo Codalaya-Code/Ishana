@@ -441,18 +441,42 @@ async fn only_local_pages_can_connect() {
     }
 }
 
-#[tokio::test]
-async fn health_can_be_checked() {
+/// Asks for a page and returns the whole response as text.
+async fn fetch(server: &TestServer, path: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let server = TestServer::start().await;
     let mut stream = TcpStream::connect(&server.address).await.unwrap();
-    let request = b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    stream.write_all(request).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).await.unwrap();
+    response
+}
+
+#[tokio::test]
+async fn health_can_be_checked() {
+    let server = TestServer::start().await;
+    let response = fetch(&server, "/health").await;
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.ends_with("ok"), "{response}");
+}
+
+#[tokio::test]
+async fn the_demo_page_and_its_files_are_served() {
+    let server = TestServer::start().await;
+    let page = fetch(&server, "/demo").await;
+    assert!(page.contains("content-type: text/html"), "{page}");
+    for (path, kind) in [
+        ("/demo/style.css", "text/css"),
+        ("/demo/demo.js", "text/javascript"),
+        ("/demo/ishana.js", "text/javascript"),
+    ] {
+        let response = fetch(&server, path).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains(&format!("content-type: {kind}")));
+        assert!(response.contains("content-security-policy: default-src 'none'"));
+        assert!(page.contains(path) || path.ends_with("/ishana.js"));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
