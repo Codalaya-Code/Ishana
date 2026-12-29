@@ -1,136 +1,18 @@
-//! Tests with real clients, connected to a real server on its own port.
+//! Requests, limits, and how connections start and end.
 
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt, future};
 use ishana_protocol::close;
-use ishana_server::{Config, Limits, Server, ServerError, Timings};
+use ishana_server::{Limits, Timings};
 use serde_json::{Map, Value, json};
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::{MaybeTlsStream, connect_async};
 
-/// Long enough for anything that should happen, even on a busy machine.
-const SOON: Duration = Duration::from_secs(10);
-
-struct TestServer {
-    address: String,
-    stop: oneshot::Sender<()>,
-    running: JoinHandle<Result<(), ServerError>>,
-}
-
-impl TestServer {
-    async fn start() -> Self {
-        Self::start_with(Limits::default(), Timings::default()).await
-    }
-
-    async fn start_with(limits: Limits, timings: Timings) -> Self {
-        let config = Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            limits,
-            ..Config::default()
-        };
-        let server = Server::bind(&config).await.unwrap().with_timings(timings);
-        let address = server.address().to_string();
-        let (stop, stopped) = oneshot::channel();
-        let running = tokio::spawn(server.run(async {
-            let _ = stopped.await;
-        }));
-        Self {
-            address,
-            stop,
-            running,
-        }
-    }
-
-    /// Connects without sending `auth`.
-    async fn connect(&self) -> Client {
-        let (socket, _) = connect_async(format!("ws://{}/ws", self.address))
-            .await
-            .unwrap();
-        Client { socket, next_id: 1 }
-    }
-
-    async fn client(&self) -> Client {
-        let mut client = self.connect().await;
-        let reply = client.ask(json!({ "op": "auth", "version": 1 })).await;
-        assert_eq!(reply["ok"], json!(true));
-        assert_eq!(reply["version"], json!(1));
-        client
-    }
-}
-
-struct Client {
-    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
-    next_id: u64,
-}
-
-impl Client {
-    async fn send_text(&mut self, text: impl Into<String>) {
-        let message = Message::text(text.into());
-        self.socket.send(message).await.unwrap();
-    }
-
-    /// Adds an `id` to a request and sends it.
-    async fn send(&mut self, mut request: Value) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        request["id"] = json!(id);
-        self.send_text(request.to_string()).await;
-        id
-    }
-
-    async fn receive(&mut self) -> Value {
-        loop {
-            match timeout(SOON, self.socket.next()).await.unwrap() {
-                Some(Ok(Message::Text(text))) => return serde_json::from_str(&text).unwrap(),
-                Some(Ok(Message::Ping(_))) => {}
-                other => panic!("expected a reply, got {other:?}"),
-            }
-        }
-    }
-
-    async fn ask(&mut self, request: Value) -> Value {
-        let id = self.send(request).await;
-        let reply = self.receive().await;
-        assert_eq!(reply["id"], json!(id));
-        reply
-    }
-
-    async fn get(&mut self, path: &str) -> Value {
-        let reply = self.ask(json!({ "op": "get", "path": path })).await;
-        assert_eq!(reply["ok"], json!(true), "{reply}");
-        reply["value"].clone()
-    }
-
-    async fn set(&mut self, path: &str, value: Value) -> u64 {
-        let request = json!({ "op": "set", "path": path, "value": value });
-        let reply = self.ask(request).await;
-        assert_eq!(reply["ok"], json!(true), "{reply}");
-        reply["rev"].as_u64().unwrap()
-    }
-
-    /// Waits for the connection to end. Returns the close code, if any.
-    async fn closed(&mut self) -> Option<u16> {
-        loop {
-            match timeout(SOON, self.socket.next()).await.unwrap() {
-                Some(Ok(Message::Close(frame))) => return frame.map(|frame| frame.code.into()),
-                Some(Ok(Message::Ping(_))) => {}
-                Some(Ok(other)) => panic!("expected the connection to end, got {other:?}"),
-                Some(Err(_)) | None => return None,
-            }
-        }
-    }
-}
-
-fn error_code(reply: &Value) -> &str {
-    assert_eq!(reply["ok"], json!(false), "{reply}");
-    reply["error"]["code"].as_str().unwrap()
-}
+use crate::common::{SOON, TestServer, error_code};
 
 #[tokio::test]
 async fn one_client_reads_what_another_wrote() {
@@ -157,7 +39,7 @@ async fn one_client_reads_what_another_wrote() {
 
 #[tokio::test]
 async fn the_examples_in_the_guide_are_right() {
-    let guide = include_str!("../../../docs/try-it.md");
+    let guide = include_str!("../../../../docs/try-it.md");
     let messages: Vec<Value> = guide
         .lines()
         .filter(|line| line.starts_with("{\"id\""))
@@ -185,7 +67,7 @@ async fn the_examples_in_the_guide_are_right() {
 async fn bad_messages_get_an_error_and_the_connection_stays_open() {
     let server = TestServer::start().await;
     let mut client = server.client().await;
-    let refused = include_str!("../../ishana-protocol/tests/examples/refused.json");
+    let refused = include_str!("../../../ishana-protocol/tests/examples/refused.json");
     let refused: Vec<Value> = serde_json::from_str(refused).unwrap();
     assert!(!refused.is_empty());
     for example in refused {
@@ -211,7 +93,7 @@ async fn each_kind_of_mistake_has_its_own_code() {
             "invalid_value",
         ),
         (
-            json!({ "op": "set", "path": "/a", "value": { ".sv": "timestamp" } }),
+            json!({ "op": "set", "path": "/a", "value": { ".sv": "time" } }),
             "invalid_value",
         ),
         (
@@ -224,7 +106,15 @@ async fn each_kind_of_mistake_has_its_own_code() {
         ),
         (json!({ "op": "delete", "path": "/list/0" }), "inside_array"),
         (json!({ "op": "auth", "version": 1 }), "bad_request"),
-        (json!({ "op": "subscribe", "path": "/" }), "unknown_op"),
+        (json!({ "op": "subscribe", "path": "a" }), "invalid_path"),
+        (
+            json!({ "op": "unsubscribe", "sub": 1 }),
+            "unknown_subscription",
+        ),
+        (
+            json!({ "op": "onDisconnect", "action": "set", "path": "/a", "value": { "b.c": 1 } }),
+            "invalid_value",
+        ),
     ] {
         let reply = client.ask(request.clone()).await;
         assert_eq!(error_code(&reply), code, "{request}");

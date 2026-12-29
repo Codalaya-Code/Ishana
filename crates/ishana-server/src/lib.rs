@@ -6,6 +6,7 @@
 //! data. The engine puts each answer in the client's send queue, which a second
 //! task empties into the connection.
 
+mod client;
 mod config;
 mod connection;
 mod engine;

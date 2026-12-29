@@ -3,58 +3,253 @@
 //! It has a thread of its own. As a task among the connections, it would keep
 //! them from sending its answers while it works through a long queue.
 
-use ishana_core::{Database, Edit, Path, WriteError};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use ishana_core::{Change, Database, Edit, Path, Watchers, Write, WriteError};
 use ishana_protocol::{Error, ErrorCode, Reply, Success};
 use tokio::sync::mpsc;
+use tracing::debug;
 
-use crate::connection::{Client, Data, Slot};
+use crate::client::{Client, Data, Event, Slot};
+use crate::config::Limits;
+use crate::server::unix_time;
 
 /// How many requests can wait for the engine. When the queue is full,
 /// connections stop reading, which slows their clients down.
 pub(crate) const QUEUE: usize = 1024;
 
-/// One valid request, and where its answer goes.
-pub(crate) struct Job {
-    pub id: u64,
-    pub command: Command,
-    pub client: Client,
-    pub slot: Slot,
+pub(crate) enum Job {
+    /// One valid request, and where its answer goes.
+    Request {
+        id: u64,
+        command: Command,
+        client: Client,
+        slot: Slot,
+    },
+    /// The first value of a subscription was too large to send, so the client
+    /// does not have it.
+    Cancel { client: u64, sub: u64 },
+    /// The connection has ended, and sends nothing after this.
+    Left { client: u64 },
 }
 
 pub(crate) enum Command {
     Get(Path),
     Write(Edit),
+    Subscribe(Path),
+    Unsubscribe(u64),
+    OnDisconnect(Edit),
+    CancelOnDisconnect(Path),
     #[cfg(test)]
     Fail,
 }
 
-/// Runs requests one at a time, until nothing can send any more.
-pub(crate) fn run(mut jobs: mpsc::Receiver<Job>) {
-    let mut database = Database::new();
+/// Runs jobs one at a time, until nothing can send any more.
+pub(crate) fn run(mut jobs: mpsc::Receiver<Job>, limits: Limits) {
+    let mut engine = Engine {
+        database: Database::new(),
+        watchers: Watchers::new(),
+        clients: HashMap::new(),
+        limits,
+    };
     while let Some(job) = jobs.blocking_recv() {
-        let reply = match answer(&mut database, job.command) {
-            Ok(success) => Reply::success(job.id, success),
-            Err(error) => Reply::error(job.id, error),
-        };
-        job.client.reply(reply, job.slot);
+        match job {
+            Job::Request {
+                id,
+                command,
+                client,
+                slot,
+            } => engine.answer(id, command, &client, slot),
+            Job::Cancel { client, sub } => {
+                engine.unsubscribe(client, sub);
+            }
+            Job::Left { client } => engine.left(client),
+        }
     }
 }
 
-fn answer(database: &mut Database, command: Command) -> Result<Success<Data>, Error> {
-    match command {
-        // This copies nothing. The value is turned into JSON by the connection.
-        Command::Get(path) => Ok(Success::Read {
-            rev: database.revision(),
-            value: database.get(&path).cloned(),
-        }),
-        Command::Write(edit) => match database.apply(edit) {
-            Ok(write) => Ok(Success::Written {
-                rev: write.revision,
+struct Engine {
+    database: Database,
+    watchers: Watchers<Watcher>,
+    /// Clients that have a subscription or an `onDisconnect` write.
+    clients: HashMap<u64, State>,
+    limits: Limits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Watcher {
+    client: u64,
+    sub: u64,
+}
+
+struct State {
+    client: Client,
+    last_sub: u64,
+    subs: BTreeMap<u64, Path>,
+    /// In the order they will run, with one for each path.
+    on_disconnect: Vec<Edit>,
+}
+
+impl Engine {
+    fn answer(&mut self, id: u64, command: Command, client: &Client, slot: Slot) {
+        let mut change = None;
+        let result = match command {
+            // This copies nothing. The value is turned into JSON by the
+            // connection.
+            Command::Get(path) => Ok(Success::Read {
+                rev: self.database.revision(),
+                value: self.value(&path),
             }),
-            Err(error) => Err(write_error(&error)),
-        },
-        #[cfg(test)]
-        Command::Fail => panic!("this failure is part of a test"),
+            Command::Write(edit) => self.write(edit).map(|write| {
+                change = write.change;
+                Success::Written {
+                    rev: write.revision,
+                }
+            }),
+            Command::Subscribe(path) => self.subscribe(client, path),
+            Command::Unsubscribe(sub) => {
+                if self.unsubscribe(client.number, sub) {
+                    Ok(Success::Done {})
+                } else {
+                    let message = format!("there is no subscription {sub}");
+                    Err(Error::new(ErrorCode::UnknownSubscription, message))
+                }
+            }
+            Command::OnDisconnect(edit) => self.on_disconnect(client, edit),
+            Command::CancelOnDisconnect(path) => {
+                if let Some(state) = self.clients.get_mut(&client.number) {
+                    state.on_disconnect.retain(|edit| *edit.path() != path);
+                }
+                Ok(Success::Done {})
+            }
+            #[cfg(test)]
+            Command::Fail => panic!("this failure is part of a test"),
+        };
+        client.reply(
+            Reply {
+                id: Some(id),
+                result,
+            },
+            slot,
+        );
+        // The client that wrote gets its answer before its own event.
+        if let Some(change) = change {
+            self.publish(&change);
+        }
+    }
+
+    fn value(&self, path: &Path) -> Data {
+        self.database.get(path).cloned()
+    }
+
+    fn write(&mut self, edit: Edit) -> Result<Write, Error> {
+        self.database.advance_time(unix_time());
+        self.database
+            .apply(edit)
+            .map_err(|error| write_error(&error))
+    }
+
+    /// Sends a change to everyone who watches something it touches.
+    fn publish(&mut self, change: &Change) {
+        let rev = self.database.revision();
+        let mut slow = Vec::new();
+        self.watchers.updates(change, |watchers, update| {
+            // Everyone who watches the same path gets the same event.
+            let event = Arc::new(Event::new(update, rev));
+            for watcher in watchers {
+                let Some(state) = self.clients.get(&watcher.client) else {
+                    continue;
+                };
+                if !state.client.event(watcher.sub, Arc::clone(&event)) {
+                    slow.push(watcher.client);
+                }
+            }
+        });
+        // These are being disconnected, so they need no more events. Their
+        // `onDisconnect` writes stay until they are gone.
+        for client in slow {
+            if let Some(state) = self.clients.get_mut(&client) {
+                forget_subs(&mut self.watchers, client, state);
+            }
+        }
+    }
+
+    fn state(&mut self, client: &Client) -> &mut State {
+        self.clients.entry(client.number).or_insert_with(|| State {
+            client: client.clone(),
+            last_sub: 0,
+            subs: BTreeMap::new(),
+            on_disconnect: Vec::new(),
+        })
+    }
+
+    fn subscribe(&mut self, client: &Client, path: Path) -> Result<Success<Data>, Error> {
+        let limit = self.limits.subscriptions;
+        let state = self.state(client);
+        if state.subs.len() >= limit {
+            let message = format!("a client can have {limit} subscriptions at once");
+            return Err(Error::new(ErrorCode::LimitReached, message));
+        }
+        state.last_sub += 1;
+        let sub = state.last_sub;
+        state.subs.insert(sub, path.clone());
+        let client = client.number;
+        self.watchers.add(&path, Watcher { client, sub });
+        Ok(Success::Subscribed {
+            sub,
+            rev: self.database.revision(),
+            value: self.value(&path),
+        })
+    }
+
+    /// Returns false if there is no such subscription.
+    fn unsubscribe(&mut self, client: u64, sub: u64) -> bool {
+        let state = self.clients.get_mut(&client);
+        let Some(path) = state.and_then(|state| state.subs.remove(&sub)) else {
+            return false;
+        };
+        self.watchers.remove(&path, &Watcher { client, sub });
+        true
+    }
+
+    fn on_disconnect(&mut self, client: &Client, edit: Edit) -> Result<Success<Data>, Error> {
+        let limit = self.limits.on_disconnect;
+        let writes = &mut self.state(client).on_disconnect;
+        let others = writes.iter().filter(|old| old.path() != edit.path());
+        if others.count() >= limit {
+            let message = format!("a client can have {limit} onDisconnect writes at once");
+            return Err(Error::new(ErrorCode::LimitReached, message));
+        }
+        writes.retain(|old| old.path() != edit.path());
+        writes.push(edit);
+        Ok(Success::Done {})
+    }
+
+    fn left(&mut self, client: u64) {
+        let Some(mut state) = self.clients.remove(&client) else {
+            return;
+        };
+        forget_subs(&mut self.watchers, client, &mut state);
+        for edit in state.on_disconnect {
+            match self.write(edit) {
+                Ok(write) => {
+                    if let Some(change) = write.change {
+                        self.publish(&change);
+                    }
+                }
+                Err(error) => {
+                    let code = error.code;
+                    debug!(connection = client, ?code, "skipped an onDisconnect write");
+                }
+            }
+        }
+    }
+}
+
+fn forget_subs(watchers: &mut Watchers<Watcher>, client: u64, state: &mut State) {
+    for (sub, path) in std::mem::take(&mut state.subs) {
+        watchers.remove(&path, &Watcher { client, sub });
     }
 }
 

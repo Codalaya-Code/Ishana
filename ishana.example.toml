@@ -18,3 +18,10 @@ format = "text"
 message_bytes = 1048576
 # The largest reply to a read, in bytes of JSON.
 read_bytes = 16777216
+# How many subscriptions a client can have at once.
+subscriptions = 1000
+# How many onDisconnect writes a client can have at once.
+on_disconnect = 100
+# How many messages can wait to be sent to a client, before it counts as too slow
+# and is disconnected.
+waiting_messages = 10000

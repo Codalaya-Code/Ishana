@@ -1,42 +1,29 @@
 //! One client's connection.
 
-use std::io;
 use std::sync::Arc;
 
-use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
-use futures_util::stream::{SplitSink, SplitStream};
-use futures_util::{SinkExt, StreamExt};
-use ishana_core::{Edit, Node, Path, PathError, ValueError};
+use futures_util::StreamExt;
+use futures_util::stream::SplitStream;
+use ishana_core::{Edit, Path, PathError, ValueError};
 use ishana_protocol::{
     Error, ErrorCode, OnDisconnect, Operation, Refused, Reply, Request, Success, VERSION, close,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
-use tokio::task::{self, JoinHandle};
-use tokio::time::{self, Instant, MissedTickBehavior};
+use serde_json::{Map, Value};
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{self, Instant};
 use tracing::debug;
 
+use crate::client::{Client, Slot, Writer};
 use crate::config::Limits;
 use crate::engine::{Command, Job};
 use crate::server::{Timings, unix_time};
 
-/// How many messages can wait to be sent to one client.
-const SEND_QUEUE: usize = 1000;
-
 /// How many requests of one client can be unanswered. The server reads no
-/// further until it has sent an answer. This is less than [`SEND_QUEUE`], so
-/// answers alone can never fill the queue.
+/// further until it has sent an answer. [`Limits::waiting_messages`] is always
+/// larger, so answers alone never make a client count as too slow.
 const SLOTS: u32 = 100;
-
-/// Replies up to this size are turned into JSON in the connection's own task.
-/// Larger ones could hold up other connections, so they get a separate thread.
-const SMALL_REPLY: usize = 64 * 1024;
-
-/// A value from the database. `None` is sent as `null`.
-pub(crate) type Data = Option<Node>;
-
-/// Held while a request is unanswered.
-pub(crate) type Slot = OwnedSemaphorePermit;
 
 /// What a connection needs from the server.
 pub(crate) struct Context {
@@ -48,31 +35,13 @@ pub(crate) struct Context {
     pub timings: Timings,
 }
 
-/// The way to send something to one client.
-#[derive(Clone)]
-pub(crate) struct Client {
-    queue: mpsc::Sender<Outgoing>,
-}
-
-enum Outgoing {
-    Reply(Reply<Data>, Slot),
-    Close(CloseFrame),
-}
-
 /// Why the server stopped reading from a client.
 enum End {
     /// The connection is broken or silent.
     Gone,
-    /// The client is closing the connection.
+    /// The client is closing the connection, or the server has just done so.
     Left,
     Close(CloseFrame),
-}
-
-impl Client {
-    pub fn reply(&self, reply: Reply<Data>, slot: Slot) {
-        // This only fails if the client is gone, and then nobody needs it.
-        let _ = self.queue.try_send(Outgoing::Reply(reply, slot));
-    }
 }
 
 pub(crate) async fn run(socket: WebSocket, context: Context) {
@@ -80,35 +49,45 @@ pub(crate) async fn run(socket: WebSocket, context: Context) {
     debug!(connection = number, "connected");
 
     let (sink, mut stream) = socket.split();
-    let (queue, outgoing) = mpsc::channel(SEND_QUEUE);
-    let mut writer = tokio::spawn(write(sink, outgoing, context.limits, context.timings));
+    let (client, outgoing) = Client::new(number, context.limits);
+    let writer = Writer {
+        client: client.clone(),
+        sink,
+        outgoing,
+        jobs: context.jobs.clone(),
+        limits: context.limits,
+        timings: context.timings,
+    };
+    let mut writer = tokio::spawn(writer.run());
     let reader = Reader {
-        client: Client { queue },
+        client,
         slots: Arc::new(Semaphore::new(SLOTS as usize)),
         context: &context,
     };
     let end = reader.read(&mut stream, &mut writer).await;
 
-    if let End::Left = end {
-        // Reading to the end also answers the client's close message.
-        let rest = async { while let Some(Ok(_)) = stream.next().await {} };
-        let _ = time::timeout(context.timings.linger, rest).await;
-    } else if let End::Close(frame) = end {
-        debug!(connection = number, code = frame.code, "closing");
-        let too_large = frame.code == close::MESSAGE_TOO_LARGE;
-        let _ = reader.client.queue.send(Outgoing::Close(frame)).await;
-        // Give the client a moment to read the close code and answer it.
-        let _ = time::timeout(context.timings.linger, async {
-            let _ = (&mut writer).await;
-            while let Some(Ok(_)) = stream.next().await {}
-            if too_large {
-                // The rest of the message was never read. Ending now would
-                // reset the connection, and the client could miss the code.
-                std::future::pending::<()>().await;
+    // Give the client a moment to read the close code and answer it.
+    let _ = time::timeout(context.timings.linger, async {
+        let mut too_large = false;
+        match end {
+            End::Gone => return,
+            End::Left => {}
+            End::Close(frame) => {
+                debug!(connection = number, code = frame.code, "closing");
+                too_large = frame.code == close::MESSAGE_TOO_LARGE;
+                reader.client.close(frame).await;
+                let _ = (&mut writer).await;
             }
-        })
-        .await;
-    }
+        }
+        // Reading to the end also answers a close message from the client.
+        while let Some(Ok(_)) = stream.next().await {}
+        if too_large {
+            // The rest of the message was never read. Ending now would reset
+            // the connection, and the client could miss the code.
+            std::future::pending::<()>().await;
+        }
+    })
+    .await;
     writer.abort();
     debug!(connection = number, "disconnected");
 }
@@ -130,7 +109,7 @@ impl Reader<'_> {
             let message = tokio::select! {
                 biased;
                 () = stopped(&mut stopping) => return self.finish().await,
-                _ = &mut *writer => return End::Gone,
+                _ = &mut *writer => return End::Left,
                 message = time::timeout_at(until, stream.next()) => message,
             };
             let text = match message {
@@ -192,7 +171,7 @@ impl Reader<'_> {
         let id = request.id;
         match command(request.operation) {
             Ok(Some(command)) => {
-                let job = Job {
+                let job = Job::Request {
                     id,
                     command,
                     client: self.client.clone(),
@@ -245,31 +224,37 @@ fn sign_in(text: &str) -> Result<u64, Refused> {
 
 /// Turns an operation into work for the engine, or `None` for `ping`.
 fn command(operation: Operation) -> Result<Option<Command>, Error> {
-    let edit = match operation {
+    Ok(Some(match operation {
         Operation::Ping => return Ok(None),
-        Operation::Get { path } => return Ok(Some(Command::Get(parse(&path)?))),
-        Operation::Set { path, value } => Edit::set(parse(&path)?, value),
-        Operation::Update { path, values } => Edit::update(parse(&path)?, values),
-        Operation::Delete { path } => Ok(Edit::delete(parse(&path)?)),
+        Operation::Get { path } => Command::Get(parse(&path)?),
+        Operation::Set { path, value } => Command::Write(set(&path, value)?),
+        Operation::Update { path, values } => Command::Write(update(&path, values)?),
+        Operation::Delete { path } => Command::Write(Edit::delete(parse(&path)?)),
+        Operation::Subscribe { path } => Command::Subscribe(parse(&path)?),
+        Operation::Unsubscribe { sub } => Command::Unsubscribe(sub),
+        Operation::OnDisconnect(action) => match action {
+            OnDisconnect::Set { path, value } => Command::OnDisconnect(set(&path, value)?),
+            OnDisconnect::Update { path, values } => Command::OnDisconnect(update(&path, values)?),
+            OnDisconnect::Delete { path } => Command::OnDisconnect(Edit::delete(parse(&path)?)),
+            OnDisconnect::Cancel { path } => Command::CancelOnDisconnect(parse(&path)?),
+        },
         Operation::Auth { .. } => {
             let message = "this connection has already sent \"auth\"";
             return Err(Error::new(ErrorCode::BadRequest, message));
         }
-        Operation::Subscribe { .. }
-        | Operation::Unsubscribe { .. }
-        | Operation::OnDisconnect(
-            OnDisconnect::Set { .. }
-            | OnDisconnect::Update { .. }
-            | OnDisconnect::Delete { .. }
-            | OnDisconnect::Cancel { .. },
-        ) => {
-            let message = "this server does not support this operation yet";
-            return Err(Error::new(ErrorCode::UnknownOp, message));
-        }
-    };
-    let edit =
-        edit.map_err(|error: ValueError| Error::new(ErrorCode::InvalidValue, error.to_string()))?;
-    Ok(Some(Command::Write(edit)))
+    }))
+}
+
+fn set(path: &str, value: Value) -> Result<Edit, Error> {
+    Edit::set(parse(path)?, value).map_err(invalid_value)
+}
+
+fn update(path: &str, values: Map<String, Value>) -> Result<Edit, Error> {
+    Edit::update(parse(path)?, values).map_err(invalid_value)
+}
+
+fn invalid_value(error: ValueError) -> Error {
+    Error::new(ErrorCode::InvalidValue, error.to_string())
 }
 
 fn parse(path: &str) -> Result<Path, Error> {
@@ -289,102 +274,4 @@ fn is_too_large(error: &axum::Error) -> bool {
     source
         .and_then(|error| error.downcast_ref::<tungstenite::Error>())
         .is_some_and(|error| matches!(error, tungstenite::Error::Capacity(_)))
-}
-
-/// Sends what is in the queue, and regular pings, until the connection closes
-/// or the client stops reading.
-async fn write(
-    mut sink: SplitSink<WebSocket, Message>,
-    mut outgoing: mpsc::Receiver<Outgoing>,
-    limits: Limits,
-    timings: Timings,
-) {
-    let mut pings = time::interval_at(Instant::now() + timings.ping, timings.ping);
-    pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
-        let (message, _slot) = tokio::select! {
-            next = outgoing.recv() => match next {
-                Some(Outgoing::Reply(reply, slot)) => {
-                    (Message::Text(to_text(reply, limits.read_bytes).await.into()), Some(slot))
-                }
-                Some(Outgoing::Close(frame)) => (Message::Close(Some(frame)), None),
-                None => return,
-            },
-            _ = pings.tick() => (Message::Ping(Bytes::new()), None),
-        };
-        let last = matches!(message, Message::Close(_));
-        // Several waiting messages can leave together.
-        let more = !last && !outgoing.is_empty();
-        let sending = async {
-            if more {
-                sink.feed(message).await
-            } else {
-                sink.send(message).await
-            }
-        };
-        match time::timeout(timings.silence, sending).await {
-            Ok(Ok(())) if !last => {}
-            _ => return,
-        }
-    }
-}
-
-/// Turns a reply into JSON text, or into an error if it is too large.
-async fn to_text(reply: Reply<Data>, limit: usize) -> String {
-    if let Some(text) = to_text_within(&reply, limit.min(SMALL_REPLY)) {
-        return text;
-    }
-    let id = reply.id;
-    let text = if limit > SMALL_REPLY {
-        task::spawn_blocking(move || to_text_within(&reply, limit))
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    text.unwrap_or_else(|| {
-        let message = format!("the value is larger than {limit} bytes of JSON");
-        let reply = Reply::<Data> {
-            id,
-            result: Err(Error::new(ErrorCode::TooLarge, message)),
-        };
-        serde_json::to_string(&reply).expect("an error is always valid JSON")
-    })
-}
-
-/// Stops as soon as the text would be longer than `limit`.
-fn to_text_within(reply: &Reply<Data>, limit: usize) -> Option<String> {
-    struct Limited {
-        text: Vec<u8>,
-        limit: usize,
-    }
-
-    impl io::Write for Limited {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            if self.text.len() + bytes.len() > self.limit {
-                return Err(io::ErrorKind::FileTooLarge.into());
-            }
-            self.text.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut limited = Limited {
-        text: Vec::new(),
-        limit,
-    };
-    serde_json::to_writer(&mut limited, reply).ok()?;
-    String::from_utf8(limited.text).ok()
-}
-
-#[cfg(test)]
-pub(crate) fn test_client() -> (Client, Slot) {
-    let (queue, _) = mpsc::channel(1);
-    let slot = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
-    (Client { queue }, slot)
 }

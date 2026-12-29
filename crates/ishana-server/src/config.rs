@@ -6,9 +6,6 @@ use std::{fs, io};
 
 use serde::Deserialize;
 
-/// The smallest limit that still leaves room for `auth` and for errors.
-const SMALLEST_LIMIT: usize = 1024;
-
 /// The server's settings. Anything left out of the file keeps its default.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -51,6 +48,13 @@ pub struct Limits {
     pub message_bytes: usize,
     /// The largest reply to a read, in bytes of JSON.
     pub read_bytes: usize,
+    /// How many subscriptions a client can have at once.
+    pub subscriptions: usize,
+    /// How many `onDisconnect` writes a client can have at once.
+    pub on_disconnect: usize,
+    /// How many messages can wait to be sent to a client, before it counts as
+    /// too slow and is disconnected.
+    pub waiting_messages: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -62,8 +66,12 @@ pub enum ConfigError {
         path: PathBuf,
         error: Box<toml::de::Error>,
     },
-    #[error("{} is not valid: limits.{name} must be at least {SMALLEST_LIMIT}", path.display())]
-    LimitTooSmall { path: PathBuf, name: &'static str },
+    #[error("{} is not valid: limits.{name} must be at least {smallest}", path.display())]
+    LimitTooSmall {
+        path: PathBuf,
+        name: &'static str,
+        smallest: usize,
+    },
 }
 
 impl Default for Config {
@@ -81,6 +89,9 @@ impl Default for Limits {
         Self {
             message_bytes: 1024 * 1024,
             read_bytes: 16 * 1024 * 1024,
+            subscriptions: 1_000,
+            on_disconnect: 100,
+            waiting_messages: 10_000,
         }
     }
 }
@@ -95,14 +106,19 @@ impl Config {
             path: path.into(),
             error: Box::new(error),
         })?;
-        for (name, limit) in [
-            ("message_bytes", config.limits.message_bytes),
-            ("read_bytes", config.limits.read_bytes),
+        let limits = config.limits;
+        for (name, limit, smallest) in [
+            // Smaller ones leave no room for `auth` and for errors.
+            ("message_bytes", limits.message_bytes, 1024),
+            ("read_bytes", limits.read_bytes, 1024),
+            // Answers alone can take up to 100 places.
+            ("waiting_messages", limits.waiting_messages, 1000),
         ] {
-            if limit < SMALLEST_LIMIT {
+            if limit < smallest {
                 return Err(ConfigError::LimitTooSmall {
                     path: path.into(),
                     name,
+                    smallest,
                 });
             }
         }

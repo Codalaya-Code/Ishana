@@ -129,11 +129,11 @@ impl Server {
     pub async fn run(self, stop: impl Future<Output = ()>) -> Result<(), ServerError> {
         // If the engine panics, `ended` is dropped, and `engine` gets an error.
         let (ended, mut engine) = oneshot::channel();
-        let waiting = self.waiting;
+        let (waiting, limits) = (self.waiting, self.limits);
         thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                engine::run(waiting);
+                engine::run(waiting, limits);
                 let _ = ended.send(());
             })
             .map_err(|_| ServerError::Engine)?;
@@ -207,12 +207,16 @@ async fn connect(
         limits: shared.limits,
         timings: shared.timings,
     };
+    let (number, jobs) = (context.number, context.jobs.clone());
     let open = shared.open.clone();
     upgrade
         .max_message_size(shared.limits.message_bytes)
         .max_frame_size(shared.limits.message_bytes)
         .on_upgrade(async move |socket| {
-            connection::run(socket, context).await;
+            // In a task of its own, so that the engine hears about the end
+            // even if the connection's code fails.
+            let _ = tokio::spawn(connection::run(socket, context)).await;
+            let _ = jobs.send(Job::Left { client: number }).await;
             drop(open);
         })
 }
@@ -238,7 +242,10 @@ pub(crate) fn unix_time() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::Semaphore;
+
     use super::*;
+    use crate::client::Client;
     use crate::engine::Command;
 
     #[test]
@@ -276,12 +283,13 @@ mod tests {
             ..Config::default()
         };
         let server = Server::bind(&config).await.unwrap();
-        let (client, slot) = connection::test_client();
-        let job = Job {
+        let (client, _outgoing) = Client::new(1, Limits::default());
+        let slots = Arc::new(Semaphore::new(1));
+        let job = Job::Request {
             id: 1,
             command: Command::Fail,
             client,
-            slot,
+            slot: slots.try_acquire_owned().unwrap(),
         };
         server.jobs.try_send(job).ok().unwrap();
         let result = time::timeout(Duration::from_secs(5), server.run(std::future::pending()));
