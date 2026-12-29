@@ -54,10 +54,13 @@ cargo run --release -p ishana-server
 cargo run --release -p ishana-server --example load
 ```
 
-| Events | Time |
-|---|---|
-| Half | within 0.5 ms |
-| 99% | within 1.1 ms |
-| Slowest of two runs | 7.2 ms |
+| Result | Run 1 | Run 2 |
+|---|---|---|
+| Events that arrived | 100,000 of 100,000 | 100,000 of 100,000 |
+| Half of the events within | 0.48 ms | 0.47 ms |
+| 99% of the events within | 1.04 ms | 1.04 ms |
+| Slowest event | 7.16 ms | 5.36 ms |
 
-All 100,000 events arrived in each run. The Phase 1 target is 99% within 50 ms on a local network. Here the server and all clients shared one laptop, so there was no real network in between. M6 will repeat this between two machines.
+Over both runs together, the server used at most 153 MB of memory and 15 seconds of processor time, including connecting the clients.
+
+The Phase 1 target is 99% within 50 ms on a local network. Here the server and all clients shared one laptop, so there was no real network in between. M6 will repeat this between two machines.
