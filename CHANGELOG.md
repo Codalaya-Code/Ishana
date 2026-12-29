@@ -13,5 +13,6 @@ This will become 0.1.0. So far it is the data engine, with no server to connect 
 - Snapshots that later writes do not affect.
 - Firebase's key order, and its limits on key length, key characters and path depth.
 - Tests that compare random operations with a simple reference model, and the first benchmarks.
+- The agreed [realtime protocol](./docs/protocol.md), version 1. No server speaks it yet.
 - Libraries for the protocol and server crates: serde, tokio and axum.
 - `.tmuxinator.yml`, which opens the project with `tmuxinator local`.

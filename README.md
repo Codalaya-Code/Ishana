@@ -59,7 +59,7 @@ Clients will be able to read, set, update, and delete the value at any path.
 
 ### Watch a path and get every change
 
-A client that subscribes gets the current value first, then each later change in order. In the proposed protocol, watching a user and changing their age looks like this:
+A client that subscribes gets the current value first, then each later change in order. In the [protocol](./docs/protocol.md), watching a user and changing their age looks like this:
 
 ```text
 client  {"id":2,"op":"subscribe","path":"/users/user_1"}
@@ -95,7 +95,7 @@ The first version keeps data in memory only, so **all data is lost when the serv
 | Area | Choice |
 |---|---|
 | Server | Rust |
-| Realtime protocol | JSON over WebSocket (proposed, to be agreed in Phase 1) |
+| Realtime protocol | [JSON over WebSocket](./docs/protocol.md) |
 | Storage on disk | redb, in Phase 2 (planned) |
 | REST API | Phase 2, design not decided |
 | First client SDK | JavaScript / TypeScript, in Phase 2 |

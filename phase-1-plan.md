@@ -67,7 +67,7 @@ The database logic stays separate from the network code, so it can be tested wit
 
 ### Protocol
 
-Clients send seven operations: `auth`, `get`, `set`, `update`, `delete`, `subscribe`, and `unsubscribe`. M2 also defines the messages for `onDisconnect` and server time. Each request carries an `id`, and the reply repeats it. In this example, a client signs in, watches a user, and changes that user's age:
+The agreed protocol is in [`docs/protocol.md`](./docs/protocol.md). Clients send nine operations: `auth`, `get`, `set`, `update`, `delete`, `subscribe`, `unsubscribe`, `onDisconnect`, and `ping`. Each request carries an `id`, and the reply repeats it. In this example, a client signs in, watches a user, and changes that user's age:
 
 ```text
 client  {"id":1,"op":"auth","version":1,"key":"<access key>"}
@@ -121,11 +121,11 @@ A milestone is closed only when its "finished when" test passes.
 
 ### M2: Protocol
 
-- [ ] Write `docs/protocol.md` with every message, error code, and limit
+- [x] Write `docs/protocol.md` with every message, error code, and limit
 - [ ] Define the message types in `ishana-protocol`
-- [ ] Include `onDisconnect` and server time
+- [x] Include `onDisconnect` and server time
 - [ ] Save example messages as test files that future SDKs can reuse
-- [ ] Define what happens when the client's protocol version is not supported
+- [x] Define what happens when the client's protocol version is not supported
 
 **Finished when** someone could write a client from the document alone. The protocol is then agreed, and later changes need a written decision.
 
@@ -158,7 +158,7 @@ A milestone is closed only when its "finished when" test passes.
 - [ ] Store only a hash of each key
 - [ ] Check rules on every read, write, subscription, and `onDisconnect` write
 - [ ] Compare whole path segments, so access to `/users` never opens `/users_private`
-- [ ] Add an open mode for local development that works only on localhost
+- [ ] Add an open mode for local development that works only on localhost, and refuses browser pages from anywhere else
 
 **Finished when** tests show each operation is refused without the right permission, including subscribing to a parent of an allowed path.
 
