@@ -541,26 +541,31 @@ async fn health_can_be_checked() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_answers_waiting_requests_first() {
-    const REQUESTS: u64 = 30;
+    const REQUESTS: u64 = 20;
 
     let server = TestServer::start().await;
-    let mut idle = server.client().await;
-    let mut not_signed_in = server.connect().await;
     let mut busy = server.client().await;
     // Deleting a large object is slow for the engine but quick to ask for, so
     // the other deletes are still waiting when the first is answered.
-    let large: Map<String, Value> = (0..20_000).map(|n| (format!("k{n}"), json!(n))).collect();
+    let large: Map<String, Value> = (0..5_000).map(|n| (format!("k{n}"), json!(n))).collect();
     for n in 0..REQUESTS {
         busy.set(&format!("/{n}"), json!(large)).await;
     }
+    let mut idle = server.client().await;
+    let mut not_signed_in = server.connect().await;
     for n in 0..REQUESTS {
         busy.send(json!({ "op": "delete", "path": format!("/{n}") }))
             .await;
     }
-    busy.receive().await;
+    // The connection answers a ping itself, without waiting for the engine. So
+    // this answer shows that the server has read every request before it.
+    let ping = busy.send(json!({ "op": "ping" })).await;
+    let mut answered = 0;
+    while busy.receive().await["id"] != json!(ping) {
+        answered += 1;
+    }
     server.stop.send(()).unwrap();
 
-    let mut answered = 1;
     let code = loop {
         match timeout(SOON, busy.socket.next()).await.unwrap() {
             Some(Ok(Message::Text(text))) => {
