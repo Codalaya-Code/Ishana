@@ -142,13 +142,13 @@ A milestone is closed only when its "finished when" test passes.
 
 ### M4: Live updates
 
-- [ ] Match each write to the subscriptions it affects
-- [ ] Send the current value on subscribe, with no gap before the first event
-- [ ] Send `put` and `merge` events in revision order
-- [ ] Clean up on unsubscribe and disconnect
-- [ ] Run `onDisconnect` writes when a connection ends, and fill in server time
-- [ ] Disconnect clients whose send queue is full
-- [ ] Build a small HTML demo page
+- [x] Match each write to the subscriptions it affects
+- [x] Send the current value on subscribe, with no gap before the first event
+- [x] Send `put` and `merge` events in revision order
+- [x] Clean up on unsubscribe and disconnect
+- [x] Run `onDisconnect` writes when a connection ends, and fill in server time
+- [x] Disconnect clients whose send queue is full
+- [x] Build a small HTML demo page
 
 **Finished when** two browser tabs stay in sync, a client that is cut off is seen going offline, and a random test shows every subscriber's copy matches the server.
 

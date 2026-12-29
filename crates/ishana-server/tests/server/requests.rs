@@ -37,30 +37,49 @@ async fn one_client_reads_what_another_wrote() {
     assert_eq!(reader.get("/").await, json!(null));
 }
 
+/// The guide uses two clients. The first one watches, and the second one does
+/// everything else.
 #[tokio::test]
 async fn the_examples_in_the_guide_are_right() {
     let guide = include_str!("../../../../docs/try-it.md");
     let messages: Vec<Value> = guide
         .lines()
-        .filter(|line| line.starts_with("{\"id\""))
+        .filter(|line| line.starts_with('{'))
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(messages.len() > 20);
+    assert!(messages.len() > 40);
 
     let server = TestServer::start().await;
-    let mut client = server.client().await;
-    for pair in messages.chunks(2) {
-        let [request, expected] = pair else {
-            panic!("the last request has no answer");
-        };
-        client.send_text(request.to_string()).await;
-        let mut reply = client.receive().await;
-        if request["op"] == "ping" {
-            assert!(reply["time"].is_u64());
-            reply["time"] = expected["time"].clone();
+    let mut first = server.client().await;
+    let mut second = server.client().await;
+    let mut request = Value::Null;
+    for message in messages {
+        let watching = matches!(request["op"].as_str(), Some("subscribe" | "unsubscribe"));
+        if message.get("op").is_some() {
+            request = message;
+            let text = request.to_string();
+            match request["op"].as_str() {
+                Some("subscribe" | "unsubscribe") => first.send_text(text).await,
+                _ => second.send_text(text).await,
+            }
+        } else if message.get("event").is_some() {
+            if request["op"] == "onDisconnect" {
+                // Here the guide says to stop the second client.
+                second = server.client().await;
+            }
+            assert_eq!(first.receive().await, message, "{request}");
+        } else {
+            let client = if watching { &mut first } else { &mut second };
+            let mut reply = client.receive().await;
+            if request["op"] == "ping" {
+                assert!(reply["time"].is_u64());
+                reply["time"] = message["time"].clone();
+            }
+            assert_eq!(reply, message, "{request}");
         }
-        assert_eq!(&reply, expected, "{request}");
     }
+    first.expect_silence().await;
+    second.expect_silence().await;
 }
 
 #[tokio::test]

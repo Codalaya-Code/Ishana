@@ -1,7 +1,7 @@
 # Ishana realtime protocol, version 1
 
 > [!NOTE]
-> **Agreed on 2026-12-29.** The server does not have `subscribe`, `unsubscribe`, `onDisconnect` or server time yet. Changes need a record in [`docs/decisions`](./decisions/README.md). The reasons for the main choices are in [decision 0005](./decisions/0005-protocol.md).
+> **Agreed on 2026-12-29.** Access keys arrive in M5; until then the server accepts any client on the same computer. Changes need a record in [`docs/decisions`](./decisions/README.md). The reasons for the main choices are in [decision 0005](./decisions/0005-protocol.md).
 
 This document has everything needed to write a client. There are also [example messages](../crates/ishana-protocol/tests/examples/README.md) to test one with.
 
@@ -169,7 +169,7 @@ This is what a subscription to `/users/user_1` receives:
 
 ## Server time
 
-Write `{".sv":"timestamp"}` in place of a value, and the server stores its own clock there, in milliseconds since 1970-01-01 UTC. Firebase uses the same marker.
+Write `{".sv":"timestamp"}` in place of a value, and the server stores its own clock there, in milliseconds since 1970-01-01 UTC. It never goes backwards while the server runs. Firebase uses the same marker.
 
 ```text
 client  {"id":8,"op":"set","path":"/messages/m1","value":{"text":"Hi","sentAt":{".sv":"timestamp"}}}
@@ -244,7 +244,7 @@ The key and depth limits are fixed. The rest are proposed defaults that the serv
 | Value returned by `get` or `subscribe` | 16 MiB |
 | Subscriptions for each connection | 1,000 |
 | `onDisconnect` writes for each connection | 100 |
-| Messages waiting to be sent to one client | 1,000 |
+| Messages waiting to be sent to one client | 10,000 |
 
 ## Reconnecting
 

@@ -1,6 +1,6 @@
 # Benchmarks
 
-These are the first numbers for the data engine alone, with no network. Use them to compare one version with the next on the same machine, not as a promise of server speed.
+These are the first numbers for the data engine alone, and for live updates through the whole server. Use them to compare one version with the next on the same machine, not as a promise of server speed.
 
 Measured on 2026-12-29 with an AMD Ryzen 5 4600H laptop, 14 GB of RAM, Linux and Rust 1.101.0. Each number is Criterion's estimate of the typical time.
 
@@ -44,3 +44,20 @@ The children of an object could be held in `imbl`'s `OrdMap`, or in the standard
 | Read all | 100,000 | 1.01 ms | 349 µs |
 
 **We use `imbl`.** After a snapshot, `BTreeMap` has to copy every child of the object before it can change one, which takes milliseconds on a large object. `imbl` copies only a few small pieces. In return, it is up to about 30% slower at single operations and about three times slower at reading very large objects from end to end.
+
+## Live updates
+
+1,000 clients in groups of 10 make 500 small writes a second for 20 seconds, and each write reaches the 10 clients of its group. The time is from just before a client sends a write until another has read the event. Source: [`examples/load.rs`](../crates/ishana-server/examples/load.rs).
+
+```bash
+cargo run --release -p ishana-server
+cargo run --release -p ishana-server --example load
+```
+
+| Events | Time |
+|---|---|
+| Half | within 0.5 ms |
+| 99% | within 1.1 ms |
+| Slowest of two runs | 7.2 ms |
+
+All 100,000 events arrived in each run. The Phase 1 target is 99% within 50 ms on a local network. Here the server and all clients shared one laptop, so there was no real network in between. M6 will repeat this between two machines.

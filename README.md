@@ -122,9 +122,9 @@ The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and o
 - [x] Path-based create, read, update, and delete
 - [x] Realtime communication protocol
 - [x] Client connection management
-- [ ] Path subscriptions
-- [ ] Realtime event propagation
-- [ ] Presence: `onDisconnect` writes and server time
+- [x] Path subscriptions
+- [x] Realtime event propagation
+- [x] Presence: `onDisconnect` writes and server time
 - [ ] Basic security and access rules
 
 <details>

@@ -13,6 +13,10 @@ cargo run -p ishana-server
 
 It listens on `ws://127.0.0.1:5656/ws`. Press Ctrl+C to stop it.
 
+**See it live:** open <http://127.0.0.1:5656/demo> in two browser tabs. Drag the slider or write a message in one, and watch the other. Then close a tab, and see it go offline. The code is in [`examples/demo`](../examples/demo).
+
+The next steps use the protocol directly.
+
 **2. Start a client** in a second terminal, and another in a third:
 
 ```bash
@@ -197,7 +201,97 @@ A mistake gets an error, and the connection stays open:
 {"id":16,"ok":true,"time":1798502460000}
 ```
 
-[The protocol](./protocol.md) describes every operation and error. `subscribe`, `unsubscribe` and `onDisconnect` are not built yet, so they are answered with `unknown_op`.
+[The protocol](./protocol.md) describes every operation and error.
+
+## Live updates
+
+These steps use both clients.
+
+### Watch a path
+
+In the **first** client, subscribe to a user. The answer has the value as it is now:
+
+```json
+{"id":17,"op":"subscribe","path":"/users/user_1"}
+```
+
+```json
+{"id":17,"ok":true,"sub":1,"rev":7,"value":{"age":27,"name":"John"}}
+```
+
+In the **second** client, change the age:
+
+```json
+{"id":18,"op":"set","path":"/users/user_1/age","value":28}
+```
+
+```json
+{"id":18,"ok":true,"rev":8}
+```
+
+The first client gets an event by itself. Its `path` starts from the one you subscribed to:
+
+```json
+{"sub":1,"event":"put","path":"/age","value":28,"rev":8}
+```
+
+An `update` arrives as one `merge` event, with only what changed:
+
+```json
+{"id":19,"op":"update","path":"/users/user_1","values":{"age":28,"city":"Pune","online":true}}
+```
+
+```json
+{"id":19,"ok":true,"rev":9}
+```
+
+```json
+{"sub":1,"event":"merge","path":"/","values":{"city":"Pune","online":true},"rev":9}
+```
+
+### Notice when a client is gone
+
+In the **second** client, register a write for the moment it disconnects:
+
+```json
+{"id":20,"op":"onDisconnect","action":"set","path":"/users/user_1/online","value":false}
+```
+
+```json
+{"id":20,"ok":true}
+```
+
+Now stop the second client with Ctrl+C. The first one sees it go offline:
+
+```json
+{"sub":1,"event":"put","path":"/online","value":false,"rev":10}
+```
+
+### Stop watching
+
+In the **first** client:
+
+```json
+{"id":21,"op":"unsubscribe","sub":1}
+```
+
+```json
+{"id":21,"ok":true}
+```
+
+### Server time
+
+Write this marker in place of a value, and the server stores its own clock there:
+
+```json
+{"id":22,"op":"set","path":"/messages/m1","value":{"text":"Hi","sentAt":{".sv":"timestamp"}}}
+```
+
+```json
+{"id":22,"ok":true,"rev":11}
+```
+
+Read `/messages/m1` to see the time it was given.
 
 ## Settings
 

@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut lines = BufReader::new(stdin()).lines();
     let mut typing = true;
-    // Every message gets one answer, and `auth` is still waiting for its own.
+    // Every line gets one answer, and `auth` is still waiting for its own.
     let mut waiting = 1;
     loop {
         tokio::select! {
@@ -38,7 +38,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             message = socket.next() => match message {
                 Some(Ok(Message::Text(text))) => {
                     println!("{text}");
-                    waiting -= 1;
+                    // Events are not answers. Only answers have "ok".
+                    let message: serde_json::Value = serde_json::from_str(&text)?;
+                    if message.get("ok").is_some() {
+                        waiting -= 1;
+                    }
                 }
                 Some(Ok(Message::Close(Some(frame)))) => {
                     println!("closed: {} {}", u16::from(frame.code), frame.reason);
