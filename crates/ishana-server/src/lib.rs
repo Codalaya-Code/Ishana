@@ -16,4 +16,4 @@ mod server;
 
 pub use config::{Config, ConfigError, Limits, LogFormat, LogLevel, Logs};
 pub use keys::{Keys, new_key};
-pub use server::{Server, ServerError, StartError, Timings};
+pub use server::{KeyControl, ModeChanged, Server, ServerError, StartError, Timings};

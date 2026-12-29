@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use ishana_server::{Config, Limits, Server, ServerError, Timings, new_key};
+use ishana_server::{Config, KeyControl, Limits, Server, ServerError, Timings, new_key};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
@@ -17,6 +17,7 @@ pub const SOON: Duration = Duration::from_secs(10);
 
 pub struct TestServer {
     pub address: String,
+    pub keys: KeyControl,
     pub stop: oneshot::Sender<()>,
     pub running: JoinHandle<Result<(), ServerError>>,
 }
@@ -43,15 +44,22 @@ impl TestServer {
     pub async fn start_config(config: &Config, timings: Timings) -> Self {
         let server = Server::bind(config).await.unwrap().with_timings(timings);
         let address = server.address().to_string();
+        let keys = server.key_control();
         let (stop, stopped) = oneshot::channel();
         let running = tokio::spawn(server.run(async {
             let _ = stopped.await;
         }));
         Self {
             address,
+            keys,
             stop,
             running,
         }
+    }
+
+    /// Replaces the keys while the server runs.
+    pub async fn replace_keys(&mut self, keys: &[&TestKey]) {
+        self.keys.replace(with_keys(keys).keys).await.unwrap();
     }
 
     /// Connects without sending `auth`.

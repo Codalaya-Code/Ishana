@@ -270,9 +270,10 @@ The messages above do not depend on how they are carried. In version 1 they are 
 | 1001 | The server is shutting down | Reconnect after a delay |
 | 1003 | The client sent a binary frame | Fix the client |
 | 1009 | The client sent a message over the size limit | Send less at once |
-| 4001 | `auth` was missing, late or refused | Do not retry with the same key |
+| 4001 | `auth` was missing, late or refused, or the access key was removed | Do not retry with the same key |
 | 4002 | The protocol version is not supported | Update the client |
 | 4003 | The client read too slowly and its send queue filled up | Reconnect |
+| 4004 | The owner changed what the access key allows | Reconnect |
 
 A client that is cut off may see no code at all, or 1006. It should then reconnect.
 

@@ -74,11 +74,42 @@ impl Default for Timings {
     }
 }
 
+/// Changes the access keys of a running server.
+pub struct KeyControl {
+    /// Does not keep the engine running.
+    jobs: mpsc::WeakSender<Job>,
+    keys: watch::Sender<Arc<Keys>>,
+}
+
+/// Open mode decides who can connect at all, so it cannot change while running.
+#[derive(Debug, thiserror::Error)]
+#[error("changing between open mode and access keys needs a restart")]
+pub struct ModeChanged;
+
+impl KeyControl {
+    /// Replaces all keys. Clients whose key is gone or opens other paths now are
+    /// disconnected, and the others notice nothing.
+    pub async fn replace(&mut self, keys: Keys) -> Result<(), ModeChanged> {
+        if keys.is_open() != self.keys.borrow().is_open() {
+            return Err(ModeChanged);
+        }
+        let keys = Arc::new(keys);
+        // The engine has to know first. A client that is disconnected must not
+        // have its `onDisconnect` writes checked with the old keys, and one
+        // with a new key must not be refused.
+        if let Some(jobs) = self.jobs.upgrade() {
+            let _ = jobs.send(Job::Keys(Arc::clone(&keys))).await;
+        }
+        self.keys.send_replace(keys);
+        Ok(())
+    }
+}
+
 /// A server that has its port and is ready to run.
 pub struct Server {
     listener: TcpListener,
     address: SocketAddr,
-    keys: Arc<Keys>,
+    keys: watch::Sender<Arc<Keys>>,
     limits: Limits,
     timings: Timings,
     jobs: mpsc::Sender<Job>,
@@ -110,7 +141,7 @@ impl Server {
         Ok(Self {
             listener,
             address,
-            keys: Arc::new(config.keys.clone()),
+            keys: watch::Sender::new(Arc::new(config.keys.clone())),
             limits: config.limits,
             timings: Timings::default(),
             jobs,
@@ -124,6 +155,14 @@ impl Server {
         self
     }
 
+    /// For changing the keys while the server runs.
+    pub fn key_control(&self) -> KeyControl {
+        KeyControl {
+            jobs: self.jobs.downgrade(),
+            keys: self.keys.clone(),
+        }
+    }
+
     /// The address in use. If the config asks for port 0, this has the real one.
     pub fn address(&self) -> SocketAddr {
         self.address
@@ -135,9 +174,8 @@ impl Server {
         // If the engine panics, `ended` is dropped, and `engine` gets an error.
         let (ended, mut engine) = oneshot::channel();
         let (waiting, limits) = (self.waiting, self.limits);
-        let keys = Arc::clone(&self.keys);
-        let open_mode = keys.is_open();
-        let (_keep, current_keys) = watch::channel(Arc::clone(&keys));
+        let keys = Arc::clone(&self.keys.borrow());
+        let (open_mode, key_count) = (keys.is_open(), keys.count());
         thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
@@ -155,7 +193,7 @@ impl Server {
         }
         let app = routes.with_state(Arc::new(Shared {
             jobs: self.jobs,
-            keys: current_keys,
+            keys: self.keys.subscribe(),
             stopping: stopping.clone(),
             open,
             limits: self.limits,
@@ -179,7 +217,7 @@ impl Server {
             );
             warn!("open mode: any program on this computer can read and change the data");
         } else {
-            info!("{count} access keys", count = self.keys.count());
+            info!("{key_count} access keys");
         }
         if !self.address.ip().is_loopback() {
             warn!("other computers can connect, so provide HTTPS with a proxy to keep keys secret");

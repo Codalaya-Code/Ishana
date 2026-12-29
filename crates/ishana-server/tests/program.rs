@@ -83,3 +83,97 @@ fn it_starts_and_stops() {
         assert!(rest.contains("\"stopped\""), "{rest}");
     }
 }
+
+/// Makes a key with the real command. Returns it, and its config lines with
+/// access to everything.
+#[cfg(unix)]
+fn new_key(name: &str) -> (String, String) {
+    let output = program().args(["new-key", name]).output().unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let key = text.lines().find(|line| line.starts_with("ishana_"));
+    let entry = &text[text.find("[[keys]]").unwrap()..];
+    let entry = entry.replace("= []", "= [\"/\"]");
+    (key.unwrap().to_string(), entry)
+}
+
+/// Signs in, and returns whether that worked.
+#[cfg(unix)]
+async fn can_sign_in(address: &str, key: &str) -> bool {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (mut socket, _) = tokio_tungstenite::connect_async(address).await.unwrap();
+    let auth = serde_json::json!({ "id": 1, "op": "auth", "version": 1, "key": key });
+    let auth = Message::text(auth.to_string());
+    socket.send(auth).await.unwrap();
+    let reply = socket.next().await.unwrap().unwrap();
+    let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+    reply["ok"].as_bool().unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn keys_can_change_while_it_runs_and_are_never_shown() {
+    let (old, old_entry) = new_key("old");
+    // Such a name must not break the file.
+    let (new, new_entry) = new_key("the \"new\" one\n");
+    assert_ne!(old, new);
+    assert!(!old_entry.contains(&old));
+
+    let start = "listen = \"127.0.0.1:0\"\n[logs]\nlevel = \"debug\"\n";
+    let path = config("keys", &format!("{start}{old_entry}"));
+    let mut server = program()
+        .arg("--config")
+        .arg(&path)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut logs = BufReader::new(server.stderr.take().unwrap());
+    let mut all = String::new();
+    let mut wait_for = |text: &str| {
+        loop {
+            let start = all.len();
+            assert_ne!(logs.read_line(&mut all).unwrap(), 0, "no {text:?} in {all}");
+            if all[start..].contains(text) {
+                return all[start..].to_string();
+            }
+        }
+    };
+    let line = wait_for("listening on ");
+    let address = line.trim().rsplit(' ').next().unwrap().to_string();
+    wait_for("1 access keys");
+    assert!(can_sign_in(&address, &old).await);
+    assert!(!can_sign_in(&address, &new).await);
+
+    let id = server.id().to_string();
+    let reload = |text: &str| {
+        config("keys", text);
+        let sent = Command::new("kill").args(["-HUP", &id]).status().unwrap();
+        assert!(sent.success());
+    };
+    reload(&format!("{start}{new_entry}"));
+    wait_for("read the config file again");
+    assert!(can_sign_in(&address, &new).await);
+    assert!(!can_sign_in(&address, &old).await);
+
+    // With a mistake in the file, the keys stay as they are.
+    let hash = new_entry
+        .split('"')
+        .find(|text| text.starts_with("sha256:"));
+    let pasted = new_entry.replace(hash.unwrap(), &new);
+    for bad in [&pasted, "open = true\n", "", "keys = 5\n"] {
+        reload(&format!("{bad}{start}"));
+        wait_for("kept the old access keys");
+        assert!(can_sign_in(&address, &new).await);
+    }
+
+    let sent = Command::new("kill").args(["-TERM", &id]).status().unwrap();
+    assert!(sent.success());
+    assert_eq!(server.wait().unwrap().code(), Some(0));
+    wait_for("stopped");
+    for key in [old, new] {
+        // Not even a part of it.
+        assert!(!all.contains(&key[..20]), "{all}");
+    }
+}

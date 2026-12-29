@@ -299,6 +299,7 @@ fn close_codes_match_the_document() {
         close::AUTH,
         close::UNSUPPORTED_VERSION,
         close::TOO_SLOW,
+        close::ACCESS_CHANGED,
     ];
     assert_eq!(listed, known);
 }

@@ -108,14 +108,28 @@ impl Reader<'_> {
     ) -> End {
         let deadline = Instant::now() + self.context.timings.auth;
         let mut stopping = self.context.stopping.clone();
-        let mut signed_in = false;
+        let mut keys = self.context.keys.clone();
+        // What the key allowed when the client signed in.
+        let mut access = None;
         loop {
             let silence = Instant::now() + self.context.timings.silence;
+            let signed_in = access.is_some();
             let until = if signed_in { silence } else { deadline };
             let message = tokio::select! {
                 biased;
                 () = stopped(&mut stopping) => return self.finish().await,
                 _ = &mut *writer => return End::Left,
+                Ok(()) = keys.changed(), if signed_in => {
+                    let keys = keys.borrow_and_update();
+                    match keys.access(self.client.key.as_ref()) {
+                        now if now == access.as_ref() => continue,
+                        Some(_) => {
+                            let reason = "the access of this key was changed";
+                            return closing(close::ACCESS_CHANGED, reason);
+                        }
+                        None => return closing(close::AUTH, "the access key was removed"),
+                    }
+                }
                 message = time::timeout_at(until, stream.next()) => message,
             };
             let text = match message {
@@ -139,7 +153,7 @@ impl Reader<'_> {
                     return refused;
                 }
             } else {
-                let keys = Arc::clone(&self.context.keys.borrow());
+                let keys = Arc::clone(&keys.borrow_and_update());
                 match sign_in(&text, &keys) {
                     Ok((id, key)) => {
                         let name = key.as_ref().and_then(|key| keys.name(key));
@@ -150,7 +164,7 @@ impl Reader<'_> {
                             time: unix_time(),
                         };
                         self.client.reply(Reply::success(id, welcome), slot);
-                        signed_in = true;
+                        access = keys.access(self.client.key.as_ref()).cloned();
                     }
                     Err(refused) => {
                         let code = refused.error.code.close_code().unwrap_or(close::AUTH);

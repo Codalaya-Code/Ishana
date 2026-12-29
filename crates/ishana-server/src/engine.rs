@@ -32,6 +32,8 @@ pub(crate) enum Job {
     /// The first value of a subscription was too large to send, so the client
     /// does not have it.
     Cancel { client: u64, sub: u64 },
+    /// The owner changed the access keys.
+    Keys(Arc<Keys>),
     /// The connection has ended, and sends nothing after this.
     Left { client: u64 },
 }
@@ -67,6 +69,7 @@ pub(crate) fn run(mut jobs: mpsc::Receiver<Job>, keys: Arc<Keys>, limits: Limits
             Job::Cancel { client, sub } => {
                 engine.unsubscribe(client, sub);
             }
+            Job::Keys(keys) => engine.replace_keys(keys),
             Job::Left { client } => engine.left(client),
         }
     }
@@ -194,6 +197,19 @@ impl Engine {
         for client in slow {
             if let Some(state) = self.clients.get_mut(&client) {
                 forget_subs(&mut self.watchers, client, state);
+            }
+        }
+    }
+
+    /// Ends the subscriptions of clients whose key was removed or changed. They
+    /// are being disconnected, and their `onDisconnect` writes need the new
+    /// access.
+    fn replace_keys(&mut self, keys: Arc<Keys>) {
+        let old = std::mem::replace(&mut self.keys, keys);
+        for (client, state) in &mut self.clients {
+            let key = state.client.key.as_ref();
+            if old.access(key) != self.keys.access(key) {
+                forget_subs(&mut self.watchers, *client, state);
             }
         }
     }

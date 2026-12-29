@@ -334,3 +334,106 @@ async fn keys_replace_the_rules_of_open_mode() {
     let open = Config::parse("open = true\nlisten = \"0.0.0.0:0\"").unwrap();
     assert!(Server::bind(&open).await.is_err());
 }
+
+/// The same key with other paths.
+fn changed(key: &TestKey, read: &[&str], write: &[&str]) -> TestKey {
+    let end = key.entry.find("read = ").unwrap();
+    TestKey {
+        secret: key.secret.clone(),
+        entry: format!("{}read = {read:?}\nwrite = {write:?}\n", &key.entry[..end]),
+    }
+}
+
+async fn register(client: &mut Client, path: &str) {
+    let request = json!({ "op": "onDisconnect", "action": "set", "path": path, "value": "gone" });
+    assert_eq!(client.ask(request).await["ok"], json!(true));
+}
+
+#[tokio::test]
+async fn removing_a_key_stops_its_clients_at_once() {
+    let all = TestKey::new("all", &["/"], &["/"]);
+    let leaked = TestKey::new("leaked", &["/a"], &["/a"]);
+    let mut server = TestServer::start_with_keys(&[&all, &leaked]).await;
+    let mut watcher = server.client_with(&all).await;
+    let mut thief = server.client_with(&leaked).await;
+    let mut waiting = server.connect().await;
+    watcher.subscribe("/").await;
+    thief.subscribe("/a").await;
+    register(&mut thief, "/a/status").await;
+    register(&mut watcher, "/b").await;
+
+    let new = TestKey::new("new", &["/a"], &[]);
+    server.replace_keys(&[&new, &all]).await;
+    // Nothing that happens from here on reaches the removed key.
+    let mut other = server.client_with(&all).await;
+    other.set("/a/secret", json!(1)).await;
+    assert_eq!(thief.closed().await, Some(close::AUTH));
+
+    // It cannot come back, on a connection that was already open or a new one.
+    waiting
+        .send(json!({ "op": "auth", "version": 1, "key": leaked.secret }))
+        .await;
+    assert_eq!(error_code(&waiting.receive().await), "auth_failed");
+    assert_eq!(
+        server.client_with(&new).await.get("/a/secret").await,
+        json!(1)
+    );
+
+    // Others keep their connection and subscriptions, and see no write by the
+    // removed key.
+    assert_eq!(watcher.receive().await["path"], json!("/a/secret"));
+    watcher.expect_silence().await;
+    assert_eq!(watcher.get("/").await, json!({ "a": { "secret": 1 } }));
+    // Their `onDisconnect` writes still run.
+    watcher.socket.close(None).await.unwrap();
+    while other.get("/b").await != json!("gone") {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn changing_a_key_makes_its_clients_reconnect() {
+    let all = TestKey::new("all", &["/"], &["/"]);
+    let key = TestKey::new("app", &["/a", "/b"], &["/a", "/b"]);
+    let mut server = TestServer::start_with_keys(&[&all, &key]).await;
+    let mut watcher = server.client_with(&all).await;
+    let mut client = server.client_with(&key).await;
+    register(&mut client, "/a/x").await;
+    register(&mut client, "/b/x").await;
+
+    // The same paths in another order are no change.
+    server
+        .replace_keys(&[&changed(&key, &["/b", "/a"], &["/b", "/a"]), &all])
+        .await;
+    client.expect_silence().await;
+
+    let less = changed(&key, &["/b"], &["/b"]);
+    server.replace_keys(&[&all, &less]).await;
+    assert_eq!(client.closed().await, Some(close::ACCESS_CHANGED));
+    // Of its `onDisconnect` writes, only the one it could make now has run.
+    while watcher.get("/b/x").await != json!("gone") {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(watcher.get("/a").await, Value::Null);
+
+    let mut client = server.client_with(&less).await;
+    assert_eq!(client.get("/b/x").await, json!("gone"));
+    let reply = client.ask(json!({ "op": "get", "path": "/a" })).await;
+    assert_eq!(error_code(&reply), "forbidden");
+}
+
+#[tokio::test]
+async fn open_mode_cannot_change_while_running() {
+    let key = TestKey::new("web", &["/"], &["/"]);
+    let mut open = TestServer::start().await;
+    let keys = crate::common::with_keys(&[&key]).keys;
+    assert!(open.keys.replace(keys).await.is_err());
+    let mut client = open.client().await;
+    client.set("/a", json!(1)).await;
+
+    let mut closed = TestServer::start_with_keys(&[&key]).await;
+    assert!(closed.keys.replace(Config::default().keys).await.is_err());
+    let mut client = closed.connect().await;
+    let reply = client.ask(json!({ "op": "auth", "version": 1 })).await;
+    assert_eq!(error_code(&reply), "auth_failed");
+}
