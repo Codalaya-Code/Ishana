@@ -156,6 +156,32 @@ async fn one_client_reads_what_another_wrote() {
 }
 
 #[tokio::test]
+async fn the_examples_in_the_guide_are_right() {
+    let guide = include_str!("../../../docs/try-it.md");
+    let messages: Vec<Value> = guide
+        .lines()
+        .filter(|line| line.starts_with("{\"id\""))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(messages.len() > 20);
+
+    let server = TestServer::start().await;
+    let mut client = server.client().await;
+    for pair in messages.chunks(2) {
+        let [request, expected] = pair else {
+            panic!("the last request has no answer");
+        };
+        client.send_text(request.to_string()).await;
+        let mut reply = client.receive().await;
+        if request["op"] == "ping" {
+            assert!(reply["time"].is_u64());
+            reply["time"] = expected["time"].clone();
+        }
+        assert_eq!(&reply, expected, "{request}");
+    }
+}
+
+#[tokio::test]
 async fn bad_messages_get_an_error_and_the_connection_stays_open() {
     let server = TestServer::start().await;
     let mut client = server.client().await;
