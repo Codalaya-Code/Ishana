@@ -1,0 +1,18 @@
+[
+  {"from":"client","message":{"id":11,"op":"set","path":"/list/0","value":1}},
+  {"from":"server","message":{"id":11,"ok":false,"error":{"code":"inside_array","message":"/list is an array, so it can only be replaced as a whole"}}},
+  {"from":"server","message":{"id":30,"ok":false,"error":{"code":"bad_request","message":"\"path\" is missing"}}},
+  {"from":"server","message":{"id":31,"ok":false,"error":{"code":"unknown_op","message":"the server does not know this operation"}}},
+  {"from":"server","message":{"id":32,"ok":false,"error":{"code":"invalid_path","message":"a path must start with \"/\""}}},
+  {"from":"server","message":{"id":33,"ok":false,"error":{"code":"invalid_value","message":"a key cannot contain '.'"}}},
+  {"from":"server","message":{"id":34,"ok":false,"error":{"code":"forbidden","message":"this key cannot write to /users"}}},
+  {"from":"server","message":{"id":35,"ok":false,"error":{"code":"unknown_subscription","message":"there is no subscription 7"}}},
+  {"from":"server","message":{"id":36,"ok":false,"error":{"code":"too_large","message":"the value is larger than 16 MiB"}}},
+  {"from":"server","message":{"id":37,"ok":false,"error":{"code":"limit_reached","message":"this connection already has 1000 subscriptions"}}},
+  {"from":"server","message":{"id":38,"ok":false,"error":{"code":"storage_full","message":"the database is full"}}},
+  {"from":"server","message":{"id":39,"ok":false,"error":{"code":"internal","message":"something went wrong"}}},
+  {"from":"server","message":{"id":40,"ok":false,"error":{"code":"auth_required","message":"the first message must be \"auth\""}}},
+  {"from":"server","message":{"id":41,"ok":false,"error":{"code":"auth_failed","message":"the access key is not valid"}}},
+  {"from":"server","message":{"id":1,"ok":false,"error":{"code":"unsupported_version","message":"this server supports protocol version 1","versions":[1]}}},
+  {"from":"server","message":{"id":null,"ok":false,"error":{"code":"bad_request","message":"the message is not a JSON object"}}}
+]

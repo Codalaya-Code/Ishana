@@ -1,0 +1,4 @@
+[
+  {"from":"client","message":{"id":7,"op":"unsubscribe","sub":1}},
+  {"from":"server","message":{"id":7,"ok":true}}
+]

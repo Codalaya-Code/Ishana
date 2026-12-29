@@ -1,0 +1,6 @@
+[
+  {"from":"client","message":{"id":4,"op":"update","path":"/users/user_1","values":{"age":27,"city":"Pune","name":null}}},
+  {"from":"server","message":{"id":4,"ok":true,"rev":43}},
+  {"from":"client","message":{"id":22,"op":"update","path":"/users","values":{}}},
+  {"from":"server","message":{"id":22,"ok":true,"rev":43}}
+]

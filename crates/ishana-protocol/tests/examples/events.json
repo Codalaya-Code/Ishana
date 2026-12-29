@@ -1,0 +1,6 @@
+[
+  {"from":"server","message":{"sub":1,"event":"put","path":"/age","value":28,"rev":45}},
+  {"from":"server","message":{"sub":1,"event":"merge","path":"/","values":{"age":29,"city":"Pune"},"rev":46}},
+  {"from":"server","message":{"sub":1,"event":"put","path":"/","value":null,"rev":47}},
+  {"from":"server","message":{"sub":1,"event":"merge","path":"/scores","values":{"9":1,"10":2,"a":null},"rev":50}}
+]

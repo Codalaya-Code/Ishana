@@ -1,0 +1,4 @@
+[
+  {"from":"client","message":{"id":8,"op":"set","path":"/messages/m1","value":{"text":"Hi","sentAt":{".sv":"timestamp"}}}},
+  {"from":"server","message":{"id":8,"ok":true,"rev":47}}
+]

@@ -1,0 +1,4 @@
+[
+  {"from":"client","message":{"id":5,"op":"delete","path":"/users/user_1/city"}},
+  {"from":"server","message":{"id":5,"ok":true,"rev":44}}
+]

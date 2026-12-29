@@ -1,9 +1,9 @@
 # Ishana realtime protocol, version 1
 
 > [!NOTE]
-> **Agreed on 2026-12-29, not built yet.** Changes now need a record in [`docs/decisions`](./decisions/README.md). The reasons for the main choices are in [decision 0005](./decisions/0005-protocol.md).
+> **Agreed on 2026-12-29. No server speaks it yet.** Changes need a record in [`docs/decisions`](./decisions/README.md). The reasons for the main choices are in [decision 0005](./decisions/0005-protocol.md).
 
-This document has everything needed to write a client.
+This document has everything needed to write a client. There are also [example messages](../crates/ishana-protocol/tests/examples/README.md) to test one with.
 
 **Contents:** [Connecting](#connecting) · [Messages](#messages) · [Paths and values](#paths-and-values) · [Operations](#operations) · [Events](#events) · [Server time](#server-time) · [onDisconnect](#ondisconnect) · [Errors](#errors) · [Limits](#limits) · [Reconnecting](#reconnecting) · [WebSocket](#websocket) · [Versions](#versions)
 

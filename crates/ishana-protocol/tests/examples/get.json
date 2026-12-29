@@ -1,0 +1,6 @@
+[
+  {"from":"client","message":{"id":2,"op":"get","path":"/users/user_1"}},
+  {"from":"server","message":{"id":2,"ok":true,"rev":41,"value":{"age":25,"name":"John"}}},
+  {"from":"client","message":{"id":20,"op":"get","path":"/nothing/here"}},
+  {"from":"server","message":{"id":20,"ok":true,"rev":41,"value":null}}
+]

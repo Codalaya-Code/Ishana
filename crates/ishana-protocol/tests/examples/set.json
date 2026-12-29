@@ -1,0 +1,8 @@
+[
+  {"from":"client","message":{"id":3,"op":"set","path":"/users/user_1/age","value":26}},
+  {"from":"server","message":{"id":3,"ok":true,"rev":42}},
+  {"from":"client","message":{"id":21,"op":"set","path":"/","value":null}},
+  {"from":"server","message":{"id":21,"ok":true,"rev":0}},
+  {"from":"client","message":{"id":9007199254740991,"op":"set","path":"/चाय/😀","value":[null,{},[],-1.5,1e+300,18446744073709551615,"\"\\\n",{"a":null}]}},
+  {"from":"server","message":{"id":9007199254740991,"ok":true,"rev":1}}
+]

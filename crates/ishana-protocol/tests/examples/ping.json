@@ -1,0 +1,4 @@
+[
+  {"from":"client","message":{"id":12,"op":"ping"}},
+  {"from":"server","message":{"id":12,"ok":true,"time":1798502460000}}
+]

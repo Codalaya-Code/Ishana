@@ -120,7 +120,7 @@ The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and o
 - [x] In-memory database engine
 - [x] Hierarchical JSON data model
 - [x] Path-based create, read, update, and delete
-- [ ] Realtime communication protocol
+- [x] Realtime communication protocol
 - [ ] Client connection management
 - [ ] Path subscriptions
 - [ ] Realtime event propagation

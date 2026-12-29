@@ -122,9 +122,9 @@ A milestone is closed only when its "finished when" test passes.
 ### M2: Protocol
 
 - [x] Write `docs/protocol.md` with every message, error code, and limit
-- [ ] Define the message types in `ishana-protocol`
+- [x] Define the message types in `ishana-protocol`
 - [x] Include `onDisconnect` and server time
-- [ ] Save example messages as test files that future SDKs can reuse
+- [x] Save example messages as test files that future SDKs can reuse
 - [x] Define what happens when the client's protocol version is not supported
 
 **Finished when** someone could write a client from the document alone. The protocol is then agreed, and later changes need a written decision.

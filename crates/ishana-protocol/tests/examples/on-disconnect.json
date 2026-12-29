@@ -1,0 +1,12 @@
+[
+  {"from":"client","message":{"id":9,"op":"onDisconnect","action":"update","path":"/status/user_1","values":{"online":false,"lastSeen":{".sv":"timestamp"}}}},
+  {"from":"server","message":{"id":9,"ok":true}},
+  {"from":"client","message":{"id":10,"op":"set","path":"/status/user_1/online","value":true}},
+  {"from":"server","message":{"id":10,"ok":true,"rev":48}},
+  {"from":"client","message":{"id":24,"op":"onDisconnect","action":"set","path":"/status/user_1","value":{"online":false}}},
+  {"from":"server","message":{"id":24,"ok":true}},
+  {"from":"client","message":{"id":25,"op":"onDisconnect","action":"delete","path":"/typing/user_1"}},
+  {"from":"server","message":{"id":25,"ok":true}},
+  {"from":"client","message":{"id":26,"op":"onDisconnect","action":"cancel","path":"/typing/user_1"}},
+  {"from":"server","message":{"id":26,"ok":true}}
+]
