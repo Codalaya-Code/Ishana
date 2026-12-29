@@ -131,12 +131,12 @@ A milestone is closed only when its "finished when" test passes.
 
 ### M3: Server
 
-- [ ] Accept WebSocket connections and require `auth` as the first message
-- [ ] Run the engine task and pass requests to it through a queue
-- [ ] Support get, set, update, and delete from a client
-- [ ] Detect dead connections with regular pings
-- [ ] Return a clear error for bad messages without stopping the server
-- [ ] Add a config file, structured logs, and clean shutdown
+- [x] Accept WebSocket connections and require `auth` as the first message
+- [x] Run the engine task and pass requests to it through a queue
+- [x] Support get, set, update, and delete from a client
+- [x] Detect dead connections with regular pings
+- [x] Return a clear error for bad messages without stopping the server
+- [x] Add a config file, structured logs, and clean shutdown
 
 **Finished when** an automated test connects two clients and one reads what the other wrote.
 
@@ -158,7 +158,7 @@ A milestone is closed only when its "finished when" test passes.
 - [ ] Store only a hash of each key
 - [ ] Check rules on every read, write, subscription, and `onDisconnect` write
 - [ ] Compare whole path segments, so access to `/users` never opens `/users_private`
-- [ ] Add an open mode for local development that works only on localhost, and refuses browser pages from anywhere else
+- [ ] Add an open mode for local development that works only on localhost. The server already works this way, and refuses browser pages from anywhere else
 
 **Finished when** tests show each operation is refused without the right permission, including subscribing to a parent of an allowed path.
 

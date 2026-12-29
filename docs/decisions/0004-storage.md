@@ -7,7 +7,7 @@ Accepted on 2026-12-29. To be tested at the start of Phase 2.
 - [redb](https://github.com/cberner/redb) is the planned storage, with [fjall](https://github.com/fjall-rs/fjall) as the backup.
 - Memory stays the live copy. The storage is a saved copy, loaded once at startup.
 - Each value is stored under its path. One transaction saves the data, its revision and any `onDisconnect` registrations.
-- Saving runs on its own thread and groups many writes into one commit.
+- Saving runs on its own thread and groups many writes into one commit. If a path changes many times between commits, only its last value is saved.
 - The storage sits behind a small interface, so it can be replaced.
 
 Nothing in Phase 1 depends on this.

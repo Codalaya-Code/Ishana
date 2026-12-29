@@ -13,7 +13,7 @@
 </div>
 
 > [!WARNING]
-> Ishana is in early development. **There is no release to install yet**, and the design can still change. We are reviewing the [Phase 1 plan](./phase-1-plan.md), and your feedback is welcome.
+> Ishana is in early development. **There is no release to install yet**, and the design can still change. You can already [try the server](./docs/try-it.md) from source. We are reviewing the [Phase 1 plan](./phase-1-plan.md), and your feedback is welcome.
 
 Ishana is a backend platform by [Codalaya](https://codalaya.com) that you will run on your own servers. We are building it one component at a time. The first is the **Ishana Realtime Database**: one JSON tree, held in memory, that keeps every connected app up to date.
 
@@ -121,7 +121,7 @@ The [Phase 1 plan](./phase-1-plan.md) has the proposed design, milestones, and o
 - [x] Hierarchical JSON data model
 - [x] Path-based create, read, update, and delete
 - [x] Realtime communication protocol
-- [ ] Client connection management
+- [x] Client connection management
 - [ ] Path subscriptions
 - [ ] Realtime event propagation
 - [ ] Presence: `onDisconnect` writes and server time

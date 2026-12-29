@@ -1,7 +1,7 @@
 # Ishana realtime protocol, version 1
 
 > [!NOTE]
-> **Agreed on 2026-12-29. No server speaks it yet.** Changes need a record in [`docs/decisions`](./decisions/README.md). The reasons for the main choices are in [decision 0005](./decisions/0005-protocol.md).
+> **Agreed on 2026-12-29.** The server does not have `subscribe`, `unsubscribe`, `onDisconnect` or server time yet. Changes need a record in [`docs/decisions`](./decisions/README.md). The reasons for the main choices are in [decision 0005](./decisions/0005-protocol.md).
 
 This document has everything needed to write a client. There are also [example messages](../crates/ishana-protocol/tests/examples/README.md) to test one with.
 
@@ -22,7 +22,7 @@ server  {"id":1,"ok":true,"version":1,"time":1798502400000}
 | `key` | The access key. In open mode it can be left out, and is ignored if sent |
 | `time` | The server's clock, in milliseconds since 1970-01-01 UTC |
 
-If `auth` fails, the server sends an error and closes the connection. A client may send more requests without waiting for the reply to `auth`.
+If `auth` fails, the server sends an error and closes the connection. A client may send more requests without waiting for the reply to `auth`. A second `auth` on the same connection is refused with `bad_request`.
 
 **Open mode** is for local development. The server then listens only on localhost, and refuses browser pages whose `Origin` is not localhost. Without that check, any website open on the developer's machine could read and change the data.
 

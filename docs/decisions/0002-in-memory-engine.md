@@ -5,7 +5,7 @@ Accepted on 2026-12-29.
 ## Decision
 
 - The data is one real JSON tree in memory, not tables and not a flat map of paths to values.
-- One engine task owns the tree and applies operations one at a time.
+- One engine task owns the tree and applies operations one at a time. In the server it has [a thread of its own](./0006-server.md).
 - The tree can hand out instant snapshots that later writes do not change.
 
 ## Why
