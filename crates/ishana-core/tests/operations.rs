@@ -232,6 +232,50 @@ fn a_refused_write_changes_nothing() {
 }
 
 #[test]
+fn server_time_is_filled_in() {
+    let time = json!({ ".sv": "timestamp" });
+    let mut db = Database::new();
+    db.advance_time(1000);
+    db.set(
+        &path("/a"),
+        json!({ "b": { "c": time, "d": 1 }, "e": time }),
+    )
+    .unwrap();
+    let expected = json!({ "b": { "c": 1000, "d": 1 }, "e": 1000 });
+    assert_eq!(read(&db, "/a"), expected);
+
+    db.advance_time(2000);
+    update(
+        &mut db,
+        "/a",
+        json!({ "b": null, "e": time, "f": { "g": time } }),
+    )
+    .unwrap();
+    assert_eq!(read(&db, "/a"), json!({ "e": 2000, "f": { "g": 2000 } }));
+
+    // The clock was set back, but the time stays where it was.
+    db.advance_time(500);
+    let write = db.set(&path("/now"), time).unwrap();
+    assert_put(write, "/now", json!(null), json!(2000));
+}
+
+#[test]
+fn server_time_is_refused_in_the_wrong_place() {
+    let mut db = Database::new();
+    for value in [
+        json!([{ ".sv": "timestamp" }]),
+        json!({ ".sv": "time" }),
+        json!({ ".sv": 1 }),
+        json!({ ".sv": "timestamp", "a": 1 }),
+        json!({ "a": { ".sv": null } }),
+    ] {
+        let write = db.set(&path("/a"), value);
+        assert!(matches!(write, Err(WriteError::Value(_))));
+    }
+    assert_eq!(db.revision(), 0);
+}
+
+#[test]
 fn snapshots_do_not_change() {
     let mut db = database(json!({ "a": { "b": 1, "c": 2 } }));
     let snapshot = db.snapshot();

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use imbl::OrdMap;
 use serde::{Serialize, Serializer};
-use serde_json::{Number, Value};
+use serde_json::{Map, Number, Value};
 
 use crate::number::{same_number, same_value};
 use crate::path::{Key, KeyError, MAX_DEPTH, check_key};
@@ -41,7 +41,24 @@ impl Node {
     ///
     /// `depth` is the number of keys above the value. The result is `None` if
     /// the value holds no data, as with `null`, `{}` and `{"a": null}`.
-    pub(crate) fn from_json(value: Value, depth: usize) -> Result<Option<Self>, ValueError> {
+    ///
+    /// Where the value asks for the server time, the node holds a zero for now,
+    /// and the place is added to `times`.
+    pub(crate) fn from_json(
+        value: Value,
+        depth: usize,
+        times: &mut Vec<Vec<Key>>,
+    ) -> Result<Option<Self>, ValueError> {
+        Self::convert(value, depth, &mut Vec::new(), times)
+    }
+
+    /// `keys` leads from the outermost value to this one.
+    fn convert(
+        value: Value,
+        depth: usize,
+        keys: &mut Vec<Key>,
+        times: &mut Vec<Vec<Key>>,
+    ) -> Result<Option<Self>, ValueError> {
         if depth > MAX_DEPTH {
             return Err(ValueError::TooDeep);
         }
@@ -54,11 +71,18 @@ impl Node {
                 check_items(&items, depth + 1)?;
                 Some(Self::Array(items.into()))
             }
+            Value::Object(entries) if is_server_time(&entries) => {
+                times.push(keys.clone());
+                Some(Self::Number(0.into()))
+            }
             Value::Object(entries) => {
                 let mut children = Children::new();
                 for (key, value) in entries {
                     let key = Key::new(&key)?;
-                    if let Some(child) = Self::from_json(value, depth + 1)? {
+                    keys.push(key.clone());
+                    let child = Self::convert(value, depth + 1, keys, times)?;
+                    keys.pop();
+                    if let Some(child) = child {
                         children.insert(key, child);
                     }
                 }
@@ -90,6 +114,12 @@ impl Node {
             _ => None,
         })
     }
+}
+
+/// Whether an object is the marker `{".sv": "timestamp"}`. It cannot be real
+/// data, because keys cannot contain a dot.
+fn is_server_time(entries: &Map<String, Value>) -> bool {
+    entries.len() == 1 && entries.get(".sv").is_some_and(|kind| kind == "timestamp")
 }
 
 /// Checks the contents of an array, which are stored exactly as sent.
@@ -149,8 +179,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn convert(value: Value, depth: usize) -> Result<Option<Node>, ValueError> {
+        Node::from_json(value, depth, &mut Vec::new())
+    }
+
     fn node(value: Value) -> Option<Node> {
-        Node::from_json(value, 0).unwrap()
+        convert(value, 0).unwrap()
     }
 
     /// `levels` objects inside each other, with a value in the innermost one.
@@ -187,22 +221,22 @@ mod tests {
             json!({ "a": { "a.b": 1 } }),
             json!([[{ "a.b": 1 }]]),
         ] {
-            assert_eq!(Node::from_json(value, 0), Err(error.clone()));
+            assert_eq!(convert(value, 0), Err(error.clone()));
         }
     }
 
     #[test]
     fn depth_is_checked_everywhere() {
-        assert!(Node::from_json(nested(MAX_DEPTH, json!(1)), 0).is_ok());
+        assert!(convert(nested(MAX_DEPTH, json!(1)), 0).is_ok());
         // An array's items are one level below the array.
-        assert!(Node::from_json(nested(MAX_DEPTH - 1, json!([1])), 0).is_ok());
-        assert!(Node::from_json(nested(MAX_DEPTH - 2, json!(1)), 2).is_ok());
+        assert!(convert(nested(MAX_DEPTH - 1, json!([1])), 0).is_ok());
+        assert!(convert(nested(MAX_DEPTH - 2, json!(1)), 2).is_ok());
         for (value, depth) in [
             (nested(MAX_DEPTH + 1, json!(1)), 0),
             (nested(MAX_DEPTH, json!([1])), 0),
             (nested(MAX_DEPTH - 1, json!(1)), 2),
         ] {
-            assert_eq!(Node::from_json(value, depth), Err(ValueError::TooDeep));
+            assert_eq!(convert(value, depth), Err(ValueError::TooDeep));
         }
     }
 

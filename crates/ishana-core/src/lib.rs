@@ -23,7 +23,9 @@ mod database;
 mod node;
 mod number;
 mod path;
+mod watch;
 
 pub use database::{Change, ChangeKind, ChildChange, Database, Edit, Snapshot, Write, WriteError};
 pub use node::{Children, Node, ValueError};
 pub use path::{Key, KeyError, MAX_DEPTH, MAX_KEY_BYTES, Path, PathError};
+pub use watch::{Update, Watchers};

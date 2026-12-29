@@ -147,6 +147,13 @@ impl Path {
             keys: self.keys[..len].to_vec(),
         }
     }
+
+    /// The path without its first `len` keys.
+    pub(crate) fn after(&self, len: usize) -> Self {
+        Self {
+            keys: self.keys[len..].to_vec(),
+        }
+    }
 }
 
 impl FromStr for Path {

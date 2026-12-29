@@ -23,6 +23,17 @@ pub enum WriteError {
 pub struct Edit {
     path: Path,
     kind: EditKind,
+    /// Where the server time goes.
+    times: Vec<Time>,
+}
+
+/// A place for the server time in an [`Edit`].
+#[derive(Debug, Clone, PartialEq)]
+struct Time {
+    /// The position in [`EditKind::Update`], or 0 for [`EditKind::Set`].
+    index: usize,
+    /// Leads from that value to the place.
+    keys: Vec<Key>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,10 +46,13 @@ enum EditKind {
 impl Edit {
     /// See [`Database::set`].
     pub fn set(path: Path, value: Value) -> Result<Self, ValueError> {
-        let node = Node::from_json(value, path.keys().len())?;
+        let mut found = Vec::new();
+        let node = Node::from_json(value, path.keys().len(), &mut found)?;
+        let times = found.into_iter().map(|keys| Time { index: 0, keys });
         Ok(Self {
             path,
             kind: EditKind::Set(node),
+            times: times.collect(),
         })
     }
 
@@ -46,12 +60,17 @@ impl Edit {
     pub fn update(path: Path, values: Map<String, Value>) -> Result<Self, ValueError> {
         let depth = path.keys().len() + 1;
         let mut updates = Vec::with_capacity(values.len());
-        for (key, value) in values {
-            updates.push((Key::new(&key)?, Node::from_json(value, depth)?));
+        let mut times = Vec::new();
+        for (index, (key, value)) in values.into_iter().enumerate() {
+            let mut found = Vec::new();
+            let node = Node::from_json(value, depth, &mut found)?;
+            updates.push((Key::new(&key)?, node));
+            times.extend(found.into_iter().map(|keys| Time { index, keys }));
         }
         Ok(Self {
             path,
             kind: EditKind::Update(updates),
+            times,
         })
     }
 
@@ -60,6 +79,22 @@ impl Edit {
         Self {
             path,
             kind: EditKind::Set(None),
+            times: Vec::new(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Puts the time in every place that asks for it.
+    fn fill_times(&mut self, now: u64) {
+        for Time { index, keys } in self.times.drain(..) {
+            let node = match &mut self.kind {
+                EditKind::Set(node) => node,
+                EditKind::Update(updates) => &mut updates[index].1,
+            };
+            insert(node, &keys, Node::Number(now.into()));
         }
     }
 }
@@ -132,6 +167,8 @@ impl Snapshot {
 #[derive(Debug, Default)]
 pub struct Database {
     current: Snapshot,
+    /// The server time, in milliseconds since 1970-01-01 UTC.
+    time: u64,
 }
 
 /// What is already in the tree on the way to a path.
@@ -172,8 +209,15 @@ impl Database {
         self.apply(Edit::update(path.clone(), values)?)
     }
 
+    /// Sets the time to write where a value asks for the server time. It never
+    /// goes back: an earlier time than the last one is ignored.
+    pub fn advance_time(&mut self, now: u64) {
+        self.time = self.time.max(now);
+    }
+
     /// Makes a write that is already checked.
-    pub fn apply(&mut self, edit: Edit) -> Result<Write, WriteError> {
+    pub fn apply(&mut self, mut edit: Edit) -> Result<Write, WriteError> {
+        edit.fill_times(self.time);
         match edit.kind {
             EditKind::Set(Some(node)) => self.set_node(&edit.path, node),
             EditKind::Set(None) => self.delete(&edit.path),

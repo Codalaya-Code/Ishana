@@ -6,8 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ishana_core::{ChangeKind, Database, Node, Path, Write, WriteError};
+use ishana_core::{ChangeKind, Database, Node, Path, Update, Watchers, Write, WriteError};
 use proptest::collection::{btree_map, vec};
+use proptest::option;
 use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 
@@ -187,6 +188,23 @@ fn follow(copy: &mut Value, write: &Write) {
     }
 }
 
+/// Brings a watcher's copy up to date, as a client does.
+fn follow_update(copy: &mut Value, update: &Update) {
+    let texts = |path: &Path| -> Keys { path.keys().iter().map(|k| k.to_string()).collect() };
+    match update {
+        Update::Put { path, value } => put(copy, &texts(path), json(value.as_ref())),
+        Update::Merge { path, values } => {
+            for (key, value) in values {
+                put(
+                    copy,
+                    &child(&texts(path), key.as_str()),
+                    json(value.as_ref()),
+                );
+            }
+        }
+    }
+}
+
 /// Checks each reported value against the data before and after the write.
 fn check_change(write: &Write, before: &Model, after: &Model) -> Result<(), TestCaseError> {
     let Some(change) = &write.change else {
@@ -260,6 +278,50 @@ proptest! {
             prop_assert_eq!(snapshot.revision(), revision);
             prop_assert_eq!(json(snapshot.get(&Path::root())), data);
         }
+    }
+
+    #[test]
+    fn every_watcher_has_the_right_copy(
+        operations in vec((operation(), option::of(keys()), option::of(0..20_usize)), 1..60),
+    ) {
+        let mut db = Database::new();
+        let mut model = Model::default();
+        let mut watchers = Watchers::new();
+        // The path and the copy of each watcher.
+        let mut copies: BTreeMap<usize, (Keys, Value)> = BTreeMap::new();
+
+        for (n, (operation, start, stop)) in operations.iter().enumerate() {
+            if let Some(keys) = start {
+                watchers.add(&path(keys), n);
+                copies.insert(n, (keys.clone(), model.get(keys)));
+            }
+            if let Some((keys, _)) = stop.and_then(|n| copies.remove(&n)) {
+                watchers.remove(&path(&keys), &stop.unwrap());
+            }
+
+            let _ = model.apply(operation);
+            let Ok(write) = apply(&mut db, operation) else { continue };
+            let mut told = BTreeSet::new();
+            if let Some(change) = &write.change {
+                watchers.updates(change, |who, update| {
+                    for n in who {
+                        assert!(told.insert(*n), "told twice about one write");
+                        let (_, copy) = copies.get_mut(n).expect("told after stopping");
+                        let before = copy.clone();
+                        follow_update(copy, &update);
+                        assert_ne!(&before, copy, "told about nothing");
+                    }
+                });
+            }
+            for (keys, copy) in copies.values() {
+                prop_assert_eq!(copy, &model.get(keys));
+            }
+        }
+
+        for (n, (keys, _)) in copies {
+            watchers.remove(&path(&keys), &n);
+        }
+        prop_assert!(watchers.is_empty());
     }
 
     #[test]
