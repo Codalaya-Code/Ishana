@@ -21,8 +21,14 @@ Ishana keeps every open copy of your app up to date. Your data is one JSON tree 
 - **One small program:** no other database or service to install, and it starts without a config file.
 - **Fast:** with 1,000 clients on one laptop, 99% of changes arrived within about [1 ms](./docs/benchmarks.md#live-updates).
 
+**New on `main`, coming in 0.2.0:**
+
+- **Your data is saved to disk** and is there again after a restart or a crash.
+- **About five times as many writes:** around [700,000 a second](./docs/benchmarks.md#writing-as-fast-as-possible) from 50 clients on one laptop.
+- **Room for many clients:** 10,000 connections took about [200 MB of memory](./docs/benchmarks.md#10000-clients).
+
 > [!WARNING]
-> **Ishana 0.1.0 is a beta for trials, not for production.** Data is kept in memory only, so all of it is lost when the server stops. Saving to disk is the next big step.
+> **Ishana 0.1.0 is a beta for trials, not for production.** It keeps data in memory only, so all of it is lost when the server stops. Saving to disk is finished on `main` and comes with 0.2.0. Until then, you can [build it from source](#try-the-next-version).
 
 ## Quickstart
 
@@ -50,6 +56,18 @@ const db = new Ishana("ws://localhost:5656/ws", {
 db.subscribe("/users/user_1", (user) => console.log(user));
 ```
 
+### Try the next version
+
+With [Rust](https://rustup.rs) and a C compiler installed, this runs the server from `main`, with saving to disk:
+
+```bash
+git clone https://github.com/Codalaya-Code/Ishana
+cd Ishana
+cargo run --release -p ishana-server
+```
+
+### Guides
+
 The [quickstart guide](./docs/quickstart.md) builds a complete page, and shows how to install on macOS and Windows from source.
 
 | Guide | For |
@@ -58,6 +76,7 @@ The [quickstart guide](./docs/quickstart.md) builds a complete page, and shows h
 | [JavaScript client](./docs/javascript-client.md) | Reading, writing, watching, and showing who is online |
 | [Configuration](./docs/configuration.md) | Settings and access keys |
 | [Deployment](./docs/deployment.md) | Running it as a service, behind HTTPS |
+| [Benchmarks](./docs/benchmarks.md) | Measured speed, and which server to choose |
 | [Protocol](./docs/protocol.md) | Writing a client in any language |
 
 ## Why Ishana?
@@ -124,14 +143,22 @@ flowchart LR
     E <--> T[(In-memory JSON tree)]
     E --> S[Subscriptions]
     S -->|change events| M
-    E -.->|Phase 2| P[(Saved copy on disk)]
+    E -->|every 0.1 s| P[(Saved copy on disk)]
 ```
 
 The engine applies reads and writes to the tree. When data changes, the subscription layer finds the clients watching the affected paths and sends them the change.
 
 ### Persistence
 
-Version 0.1.0 keeps data in memory only, so **all data is lost when the server stops**. Phase 2 saves the data to disk, so it survives a restart or a crash. Memory stays the live copy, so all data must fit in RAM. The planned storage is [redb](./docs/decisions/0004-storage.md).
+The released version 0.1.0 keeps data in memory only, so **all data is lost when the server stops**.
+
+On `main`, the server also saves the data to disk with [redb](https://github.com/cberner/redb), in a folder named `ishana-data`:
+
+- It answers a write at once and saves about every 0.1 seconds. A crash or a power cut can lose the changes of that last moment, but does not leave half a write behind.
+- After a restart, it loads the data and makes the `onDisconnect` writes that were still open.
+- Memory stays the live copy, so all data must fit in RAM.
+
+[How saving works, and how it was tested](./docs/decisions/0009-saving.md) · [Settings](./docs/configuration.md)
 
 ### Technology
 
@@ -139,7 +166,7 @@ Version 0.1.0 keeps data in memory only, so **all data is lost when the server s
 |---|---|
 | Server | Rust |
 | Realtime protocol | [JSON over WebSocket](./docs/protocol.md) |
-| Storage on disk | redb, in Phase 2 (planned) |
+| Storage on disk | [redb](./docs/decisions/0009-saving.md), on `main` and in 0.2.0 |
 | REST API | Phase 2, design not decided |
 | Clients | A small JavaScript client now, a full JavaScript / TypeScript SDK in Phase 2 |
 
@@ -175,8 +202,8 @@ Released as 0.1.0. The [Phase 1 plan](./phase-1-plan.md) has the design and the 
 <details>
 <summary><strong>Phase 2: Persistence and Developer Experience</strong></summary>
 
-- [ ] Saving data to disk
-- [ ] Recovery after a restart or crash
+- [x] Saving data to disk (on `main`, not released yet)
+- [x] Recovery after a restart or crash (on `main`, not released yet)
 - [ ] Backup and restoration
 - [ ] REST API
 - [ ] JavaScript / TypeScript SDK
