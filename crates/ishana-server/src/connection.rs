@@ -1,6 +1,7 @@
 //! One client's connection.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::StreamExt;
@@ -17,7 +18,7 @@ use tracing::debug;
 
 use crate::client::{Client, Slot, Writer};
 use crate::config::Limits;
-use crate::engine::{Command, Job, Registered};
+use crate::engine::{Command, Job, Registered, SharedView};
 use crate::keys::{KeyHash, Keys};
 use crate::server::{Timings, unix_time};
 
@@ -26,10 +27,16 @@ use crate::server::{Timings, unix_time};
 /// larger, so answers alone never make a client count as too slow.
 const SLOTS: u32 = 100;
 
+/// How long a read waits for the engine to finish a batch, before it gets in the
+/// queue for the engine. Other connections share this thread, and must not wait
+/// while the engine does something long.
+const READ_WAIT: Duration = Duration::from_millis(1);
+
 /// What a connection needs from the server.
 pub(crate) struct Context {
     pub number: u64,
     pub jobs: mpsc::Sender<Job>,
+    pub view: SharedView,
     pub keys: watch::Receiver<Arc<Keys>>,
     /// Becomes true when the server shuts down.
     pub stopping: watch::Receiver<bool>,
@@ -64,6 +71,7 @@ pub(crate) async fn run(socket: WebSocket, context: Context) {
     let mut reader = Reader {
         client,
         slots: Arc::new(Semaphore::new(SLOTS as usize)),
+        in_engine: Arc::new(()),
         context: &context,
     };
     let end = reader.read(&mut stream, &mut writer).await;
@@ -97,6 +105,8 @@ pub(crate) async fn run(socket: WebSocket, context: Context) {
 struct Reader<'a> {
     client: Client,
     slots: Arc<Semaphore>,
+    /// The slot of every request that the engine has to answer holds a copy.
+    in_engine: Arc<()>,
     context: &'a Context,
 }
 
@@ -180,11 +190,11 @@ impl Reader<'_> {
     /// Waits until the client has few enough unanswered requests.
     async fn slot(&self) -> Slot {
         let slots = Arc::clone(&self.slots);
-        slots.acquire_owned().await.expect("slots are never closed")
+        Slot::new(slots.acquire_owned().await.expect("slots are never closed"))
     }
 
     /// Answers a request, or passes it to the engine.
-    async fn handle(&self, text: &str, slot: Slot) -> Result<(), End> {
+    async fn handle(&mut self, text: &str, slot: Slot) -> Result<(), End> {
         let request = match Request::parse(text) {
             Ok(request) => request,
             Err(refused) => {
@@ -195,6 +205,14 @@ impl Reader<'_> {
         let id = request.id;
         match command(request.operation) {
             Ok(Some(command)) => {
+                let slot = match &command {
+                    Command::Get(path) => match self.read_now(id, path, slot) {
+                        Some(slot) => slot,
+                        None => return Ok(()),
+                    },
+                    _ => slot,
+                };
+                let slot = slot.for_engine(&self.in_engine);
                 let job = Job::Request {
                     id,
                     command,
@@ -211,6 +229,24 @@ impl Reader<'_> {
             Err(error) => self.client.reply(Reply::error(id, error), slot),
         }
         Ok(())
+    }
+
+    /// Answers a `get` without the engine, so that many clients can read at the
+    /// same time. Gives the slot back if the engine has to do it.
+    fn read_now(&mut self, id: u64, path: &Path, slot: Slot) -> Option<Slot> {
+        // A read must not overtake an earlier write of the same client.
+        if Arc::get_mut(&mut self.in_engine).is_none() {
+            return Some(slot);
+        }
+        let view = self.context.view.try_read_for(READ_WAIT);
+        let Some(view) = view.filter(|view| view.is_ready()) else {
+            return Some(slot);
+        };
+        let result = view.read(self.client.key.as_ref(), path);
+        // The engine cannot go on yet, so no newer event gets in front of this.
+        let id = Some(id);
+        self.client.reply(Reply { id, result }, slot);
+        None
     }
 
     /// Waits until every request is answered and sent.
@@ -317,4 +353,70 @@ fn is_too_large(error: &axum::Error) -> bool {
     source
         .and_then(|error| error.downcast_ref::<tungstenite::Error>())
         .is_some_and(|error| matches!(error, tungstenite::Error::Capacity(_)))
+}
+
+#[cfg(test)]
+mod tests {
+    use ishana_core::Database;
+    use serde_json::json;
+
+    use super::*;
+    use crate::client::Outgoing;
+    use crate::config::Config;
+    use crate::engine::View;
+
+    /// There is no engine here, so what gets in its queue stays there.
+    #[tokio::test]
+    async fn reads_only_need_the_engine_when_they_would_be_wrong_without_it() {
+        let mut database = Database::new();
+        database.set(&"/a".parse().unwrap(), json!(1)).unwrap();
+        let keys = Config::parse("open = true").unwrap().keys;
+        let view = SharedView::new(View::new(database, Arc::new(keys.clone())).into());
+        view.write().set_ready(true);
+        let (jobs, mut waiting) = mpsc::channel(10);
+        let context = Context {
+            number: 1,
+            jobs,
+            view: Arc::clone(&view),
+            keys: watch::channel(Arc::new(keys)).1,
+            stopping: watch::channel(false).1,
+            limits: Limits::default(),
+            timings: Timings::default(),
+        };
+        let (client, mut outgoing) = Client::new(1, context.limits);
+        let mut reader = Reader {
+            client,
+            slots: Arc::new(Semaphore::new(SLOTS as usize)),
+            in_engine: Arc::new(()),
+            context: &context,
+        };
+        let get = r#"{"id":1,"op":"get","path":"/a"}"#;
+        let set = r#"{"id":1,"op":"set","path":"/a","value":2}"#;
+
+        let slot = reader.slot().await;
+        assert!(reader.handle(get, slot).await.is_ok());
+        let Ok(Outgoing::Reply(reply, _)) = outgoing.try_recv() else {
+            panic!("the read was not answered at once");
+        };
+        assert_eq!(serde_json::to_value(reply).unwrap()["value"], json!(1));
+        assert!(waiting.try_recv().is_err());
+
+        // After a write that has no answer yet.
+        for request in [set, get] {
+            let slot = reader.slot().await;
+            assert!(reader.handle(request, slot).await.is_ok());
+        }
+        assert!(outgoing.try_recv().is_err());
+        assert!(waiting.try_recv().is_ok() && waiting.try_recv().is_ok());
+
+        // While the engine is busy, and when it is done.
+        let path = "/a".parse().unwrap();
+        for busy in [true, false] {
+            let slot = reader.slot().await;
+            let lock = busy.then(|| view.write());
+            assert_eq!(reader.read_now(1, &path, slot).is_some(), busy);
+            drop(lock);
+        }
+        assert!(outgoing.try_recv().is_ok());
+    }
 }

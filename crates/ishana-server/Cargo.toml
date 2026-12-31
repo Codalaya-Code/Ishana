@@ -20,6 +20,7 @@ imbl = "7.1"
 ishana-core = { path = "../ishana-core" }
 ishana-protocol = { path = "../ishana-protocol" }
 mimalloc = "3.7.3"
+parking_lot = "0.13.0"
 redb = "5.0.1"
 serde = { version = "1", features = ["derive"] }
 # Saved numbers have to come back exactly as they were.

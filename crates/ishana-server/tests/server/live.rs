@@ -481,3 +481,76 @@ async fn many_clients_can_watch_one_path() {
         assert_eq!(watcher.receive().await, expected);
     }
 }
+
+/// Reads do not wait in line with the writes, so this looks for one that comes
+/// too early.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_are_never_behind() {
+    let server = TestServer::start().await;
+    // These keep the engine busy.
+    let mut busy = Vec::new();
+    for n in 0..4 {
+        let mut client = server.client().await;
+        busy.push(tokio::spawn(async move {
+            // Always a new value, because the same one again sends no events.
+            let mut value = 0;
+            loop {
+                value += 1;
+                for place in 0..50 {
+                    let path = format!("/busy/{n}/{place}");
+                    let request = json!({ "op": "set", "path": path, "value": value });
+                    client.send(request).await;
+                }
+                for _ in 0..50 {
+                    client.receive().await;
+                }
+            }
+        }));
+    }
+    let mut writer = server.client().await;
+    let mut other = server.client().await;
+    let mut watcher = server.client().await;
+    watcher.subscribe("/busy/0").await;
+    let get = json!({ "id": 0, "op": "get", "path": "/n" });
+    let (mut newest, mut events) = (0, 0);
+    for round in 0..200 {
+        // Its own writes, without waiting for the answers. All of this leaves at
+        // once, so a read arrives right after the write before it.
+        for n in 0..50 {
+            let write = json!({ "id": 1, "op": "set", "path": "/n", "value": round * 50 + n });
+            for request in [&write, &get] {
+                let request = Message::text(request.to_string());
+                writer.socket.feed(request).await.unwrap();
+            }
+        }
+        writer.socket.flush().await.unwrap();
+        for n in 0..50 {
+            assert_eq!(writer.receive().await["ok"], json!(true));
+            assert_eq!(writer.receive().await["value"], json!(round * 50 + n));
+        }
+
+        // What someone else was told about.
+        assert_eq!(other.get("/n").await, json!(round * 50 + 49));
+
+        // Many reads among the events in one connection.
+        for _ in 0..100 {
+            let request = Message::text(get.to_string());
+            watcher.socket.feed(request).await.unwrap();
+        }
+        watcher.socket.flush().await.unwrap();
+        let mut replies = 0;
+        while replies < 100 {
+            let message = watcher.receive().await;
+            let rev = message["rev"].as_u64().unwrap();
+            assert!(rev >= newest, "{message} came after {newest}");
+            newest = rev;
+            replies += usize::from(message["id"].is_u64());
+            events += usize::from(message["event"].is_string());
+        }
+    }
+    assert!(events > 1000, "only {events} events were among the reads");
+    for client in busy {
+        assert!(!client.is_finished());
+        client.abort();
+    }
+}

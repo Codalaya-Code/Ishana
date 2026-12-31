@@ -29,7 +29,25 @@ const SMALL_REPLY: usize = 64 * 1024;
 pub(crate) type Data = Option<Node>;
 
 /// Held while a request is unanswered.
-pub(crate) type Slot = OwnedSemaphorePermit;
+pub(crate) struct Slot {
+    _place: OwnedSemaphorePermit,
+    /// Only for a request that the engine has to answer.
+    in_engine: Option<Arc<()>>,
+}
+
+impl Slot {
+    pub fn new(place: OwnedSemaphorePermit) -> Self {
+        Self {
+            _place: place,
+            in_engine: None,
+        }
+    }
+
+    pub fn for_engine(mut self, waiting: &Arc<()>) -> Self {
+        self.in_engine = Some(Arc::clone(waiting));
+        self
+    }
+}
 
 /// The way to send something to one client.
 #[derive(Clone)]

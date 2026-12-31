@@ -23,7 +23,7 @@ use tracing::{info, warn};
 use crate::config::{Config, Limits};
 use crate::connection::{self, Context};
 use crate::demo;
-use crate::engine::{self, Job};
+use crate::engine::{self, Job, SharedView, View};
 use crate::keys::Keys;
 use crate::saving::{self, Saving};
 use crate::store::{self, Loaded, State, Store, StoreError};
@@ -139,6 +139,7 @@ pub struct Server {
 /// What every connection shares.
 struct Shared {
     jobs: mpsc::Sender<Job>,
+    view: SharedView,
     keys: watch::Receiver<Arc<Keys>>,
     stopping: watch::Receiver<bool>,
     /// Every connection holds a copy, so the server knows when all are gone.
@@ -225,11 +226,23 @@ impl Server {
         };
         let keys = Arc::clone(&self.keys.borrow());
         let (open_mode, key_count) = (keys.is_open(), keys.count());
-        let engine_saving = Arc::clone(&saving);
+        let Loaded {
+            database,
+            on_disconnect,
+        } = loaded;
+        let view = SharedView::new(View::new(database, keys).into());
+        let (engine_view, engine_saving) = (Arc::clone(&view), Arc::clone(&saving));
         thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                engine::run(waiting, keys, limits, loaded, engine_saving, states);
+                engine::run(
+                    waiting,
+                    &engine_view,
+                    limits,
+                    on_disconnect,
+                    engine_saving,
+                    states,
+                );
                 let _ = ended.send(());
             })
             .map_err(|_| ServerError::Engine)?;
@@ -243,6 +256,7 @@ impl Server {
         }
         let app = routes.with_state(Arc::new(Shared {
             jobs: self.jobs,
+            view,
             keys: self.keys.subscribe(),
             stopping: stopping.clone(),
             open,
@@ -357,6 +371,7 @@ async fn connect(
     let context = Context {
         number: shared.connections.fetch_add(1, Ordering::Relaxed) + 1,
         jobs: shared.jobs.clone(),
+        view: Arc::clone(&shared.view),
         keys: shared.keys.clone(),
         stopping: shared.stopping.clone(),
         limits: shared.limits,
@@ -401,7 +416,7 @@ mod tests {
     use tokio::sync::Semaphore;
 
     use super::*;
-    use crate::client::Client;
+    use crate::client::{Client, Slot};
     use crate::engine::Command;
 
     #[test]
@@ -446,7 +461,7 @@ mod tests {
             id: 1,
             command: Command::Fail,
             client,
-            slot: slots.try_acquire_owned().unwrap(),
+            slot: Slot::new(slots.try_acquire_owned().unwrap()),
         };
         server.jobs.try_send(job).ok().unwrap();
         let result = time::timeout(Duration::from_secs(5), server.run(std::future::pending()));
