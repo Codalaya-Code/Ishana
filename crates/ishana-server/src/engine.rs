@@ -18,6 +18,7 @@ use crate::client::{Client, Data, Event, Slot};
 use crate::config::Limits;
 use crate::connection;
 use crate::keys::{KeyHash, Keys};
+use crate::saving::Saving;
 use crate::server::unix_time;
 use crate::store::{Loaded, State};
 
@@ -107,6 +108,7 @@ pub(crate) fn run(
     keys: Arc<Keys>,
     limits: Limits,
     loaded: Loaded,
+    saving: Arc<Saving>,
     states: Option<threads::Sender<State>>,
 ) {
     let mut engine = Engine {
@@ -117,6 +119,7 @@ pub(crate) fn run(
         registered: 0,
         keys,
         limits,
+        saving,
     };
     engine.finish_last_run();
     // This only fails if the saver has failed, and the server is stopping.
@@ -159,6 +162,7 @@ struct Engine {
     registered: u64,
     keys: Arc<Keys>,
     limits: Limits,
+    saving: Arc<Saving>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -177,6 +181,13 @@ impl Engine {
     fn answer(&mut self, id: u64, command: Command, client: &Client, slot: Slot) {
         let mut change = None;
         let result = match command {
+            // What a client that left had registered is still written. It was
+            // accepted before, and is saved as soon as that works again.
+            Command::Write(_) | Command::OnDisconnect(_) | Command::CancelOnDisconnect(_)
+                if let Some(problem) = self.saving.problem() =>
+            {
+                Err(Error::new(ErrorCode::CannotSave, problem.message()))
+            }
             // This copies nothing. The value is turned into JSON by the
             // connection.
             Command::Get(path) => self.check_read(client, &path).map(|()| Success::Read {
@@ -497,7 +508,7 @@ mod tests {
         request(&other, Command::Get(Path::root()));
         drop(sender);
         let keys = keys(&(old_entry + &new_entry));
-        run(jobs, keys, limits, Loaded::default(), None);
+        run(jobs, keys, limits, Loaded::default(), Arc::default(), None);
 
         let mut seen = Vec::new();
         while let Ok(message) = to_removed.try_recv() {

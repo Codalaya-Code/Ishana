@@ -1,8 +1,9 @@
 //! Tests with a disk that loses power. It keeps everything that was synced, and
-//! any part of what was not, in any order.
+//! any part of what was not, in any order. It can also fail for a while.
 
 use std::collections::BTreeMap;
 use std::mem;
+use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ishana_protocol::OnDisconnect;
@@ -24,6 +25,8 @@ struct Disk {
     cut_at: Option<u64>,
     /// For checking the test itself: says that it synced, but does not.
     lies: bool,
+    /// The steps that fail, and what decides how.
+    fails: Option<(Range<u64>, Random)>,
 }
 
 enum Step {
@@ -41,6 +44,26 @@ impl Step {
                 image[*at..end].copy_from_slice(bytes);
             }
         }
+    }
+}
+
+impl Disk {
+    /// Like Linux: after a failed sync, what did not reach the disk is lost, but
+    /// the server still sees it, and a later sync says that all is well.
+    fn fail(&mut self) -> Result<(), BackendError> {
+        let Some((steps, random)) = &mut self.fails else {
+            return Ok(());
+        };
+        if !steps.contains(&self.steps) {
+            return Ok(());
+        }
+        let percent = [0, 50, 100][random.below(3)];
+        for step in mem::take(&mut self.not_synced) {
+            if matches!(step, Step::Resize(_)) || random.below(100) < percent {
+                step.apply(&mut self.safe);
+            }
+        }
+        Err(io_error(io::ErrorKind::StorageFull))
     }
 }
 
@@ -70,6 +93,9 @@ impl Backend {
         if disk.cut_at.is_some_and(|cut_at| disk.steps >= cut_at) {
             return Err(BackendError::Io(io::Error::other("the power is off")));
         }
+        if step {
+            disk.fail()?;
+        }
         Ok(disk)
     }
 
@@ -84,6 +110,11 @@ impl Backend {
         let mut builder = Builder::new();
         builder.set_cache_size(1024 * 1024);
         builder.create_with_backend(self.clone())
+    }
+
+    fn opener(&self) -> Open {
+        let backend = self.clone();
+        Box::new(move || backend.open())
     }
 
     /// What is left after the power cut. Disks write in sectors of 512 bytes.
@@ -231,9 +262,7 @@ fn cut_power(cuts: usize, seed: u64, lies: bool) -> Result<(), String> {
         let backend = Backend::new(image, Some(1 + random.below(steps) as u64), lies);
         // What was being saved when the power failed.
         let mut next = None;
-        if let Ok(database) = backend.open()
-            && let Ok((mut store, loaded)) = Store::load(database)
-        {
+        if let Ok((mut store, loaded)) = Store::load(backend.opener()) {
             let Loaded {
                 mut database,
                 mut on_disconnect,
@@ -254,8 +283,8 @@ fn cut_power(cuts: usize, seed: u64, lies: bool) -> Result<(), String> {
 
         let backend = Backend::new(backend.after_cut(&mut random), None, false);
         let failed = |error: &dyn std::fmt::Display| format!("cut {cut}: {error}");
-        let database = backend.open().map_err(|error| failed(&error))?;
-        let (store, loaded) = Store::load(database).map_err(|error| failed(&error))?;
+        let opened = Store::load(backend.opener());
+        let (store, loaded) = opened.map_err(|error| failed(&error))?;
         let found = state(&loaded.database, &loaded.on_disconnect);
         if contents(&found) != contents(&last) {
             if next.is_none_or(|next| contents(&found) != contents(&next)) {
@@ -285,7 +314,85 @@ fn a_power_cut_loses_no_finished_save_and_leaves_no_half_of_one() {
     }
 }
 
-/// Without this, the test above could pass because it notices nothing.
+/// Lets the disk fail for a while again and again. After each failure, saving goes
+/// on, and then the power is cut. Returns how often a failed save was found to
+/// have reached the disk, and how often not.
+fn fail_disk(rounds: usize, seed: u64) -> [usize; 2] {
+    let mut random = Random(seed);
+    let backend = Backend::new(Vec::new(), None, false);
+    create_tables(&backend.open().unwrap()).unwrap();
+    let mut image = backend.0.lock().unwrap().now.clone();
+    let mut reached = [0; 2];
+
+    for round in 0..rounds {
+        let backend = Backend::new(image, None, false);
+        let (mut store, loaded) = Store::load(backend.opener()).unwrap();
+        let (mut database, mut on_disconnect) = (loaded.database, loaded.on_disconnect);
+        {
+            let mut disk = backend.0.lock().unwrap();
+            let start = disk.steps + 1 + random.below(60) as u64;
+            let length = [1, 1, 3, 20][random.below(4)];
+            disk.fails = Some((start..start + length, Random(random.next())));
+        }
+        // Everything that the disk may hold: the last finished save, and those
+        // that failed since then.
+        let mut possible = vec![state(&database, &on_disconnect)];
+        let mut after = random.below(4);
+        let mut failures = 0;
+        while failures == 0 || after > 0 {
+            // Often tried again without a newer state.
+            if failures == 0 || random.below(2) == 0 {
+                change(&mut database, &mut on_disconnect, &mut random);
+            }
+            let new = state(&database, &on_disconnect);
+            let saves = store.saves;
+            if store.unsure.is_some() && store.reopen().is_ok() {
+                reached[usize::from(store.saves > saves)] += 1;
+            }
+            let saved = store.save(new.clone()).is_ok();
+            if saved {
+                possible = vec![new];
+                after -= usize::from(failures > 0 && after > 0);
+            } else {
+                possible.push(new);
+                failures += 1;
+                // Sometimes the power fails before the disk works again.
+                if random.below(10) == 0 {
+                    break;
+                }
+            }
+        }
+
+        let backend = Backend::new(backend.after_cut(&mut random), None, false);
+        let (_, loaded) = Store::load(backend.opener())
+            .unwrap_or_else(|error| panic!("seed {seed}, round {round}: {error}"));
+        let found = contents(&state(&loaded.database, &loaded.on_disconnect));
+        let known = possible.iter().any(|state| contents(state) == found);
+        assert!(
+            known,
+            "seed {seed}, round {round}: not a state that was saved"
+        );
+        image = backend.0.lock().unwrap().now.clone();
+    }
+    reached
+}
+
+#[test]
+fn nothing_is_lost_when_the_disk_fails_for_a_while() {
+    let runs: Vec<_> = (0..4)
+        .map(|seed| std::thread::spawn(move || fail_disk(cuts(), seed)))
+        .collect();
+    let mut reached = [0; 2];
+    for run in runs {
+        let [not, yes] = run.join().unwrap();
+        reached = [reached[0] + not, reached[1] + yes];
+    }
+    // Both ways to go on have to be tested.
+    println!("reached the disk: {}, did not: {}", reached[1], reached[0]);
+    assert!(reached.iter().all(|times| *times > 0), "{reached:?}");
+}
+
+/// Without this, the power test could pass because it notices nothing.
 #[test]
 fn the_power_test_notices_a_disk_that_does_not_sync() {
     assert!(cut_power(50, 0, true).is_err());
@@ -309,12 +416,14 @@ fn only_files_with_much_unused_space_are_compacted() {
 #[test]
 fn files_that_cannot_be_read_are_refused() {
     let open = |change: &dyn Fn(&redb::WriteTransaction)| {
-        let database = Backend::new(Vec::new(), None, false).open().unwrap();
+        let backend = Backend::new(Vec::new(), None, false);
+        let database = backend.open().unwrap();
         create_tables(&database).unwrap();
         let write = database.begin_write().unwrap();
         change(&write);
         write.commit().unwrap();
-        Store::load(database).map(|_| ())
+        drop(database);
+        Store::load(backend.opener()).map(|_| ())
     };
     assert!(open(&|_| ()).is_ok());
     let newer = open(&|write| {

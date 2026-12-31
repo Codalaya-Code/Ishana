@@ -238,6 +238,7 @@ Programs should use `code`. The text in `message` is for people and can change. 
 | `too_large` | The value to be returned is over the size limit | Stays open |
 | `limit_reached` | Too many subscriptions or `onDisconnect` writes | Stays open |
 | `storage_full` | The write would take the database over its size limit | Stays open |
+| `cannot_save` | The server cannot save at the moment, for example because its disk is full. It refuses every write, `onDisconnect` and `cancel`, and still answers reads. The same request can work later | Stays open |
 | `internal` | Something went wrong in the server | Stays open |
 | `auth_required` | The first message was not a valid `auth` | Closes |
 | `auth_failed` | The access key is not valid | Closes |

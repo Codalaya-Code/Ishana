@@ -10,6 +10,7 @@
   {"from":"server","message":{"id":36,"ok":false,"error":{"code":"too_large","message":"the value is larger than 16 MiB"}}},
   {"from":"server","message":{"id":37,"ok":false,"error":{"code":"limit_reached","message":"this connection already has 1000 subscriptions"}}},
   {"from":"server","message":{"id":38,"ok":false,"error":{"code":"storage_full","message":"the database is full"}}},
+  {"from":"server","message":{"id":39,"ok":false,"error":{"code":"cannot_save","message":"the server cannot save at the moment, so it accepts no changes"}}},
   {"from":"server","message":{"id":39,"ok":false,"error":{"code":"internal","message":"something went wrong"}}},
   {"from":"server","message":{"id":40,"ok":false,"error":{"code":"auth_required","message":"the first message must be \"auth\""}}},
   {"from":"server","message":{"id":41,"ok":false,"error":{"code":"auth_failed","message":"the access key is not valid"}}},
