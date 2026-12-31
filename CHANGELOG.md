@@ -4,9 +4,19 @@ Every change worth knowing about, newest first. The rules for versions and entri
 
 ## [Unreleased]
 
+### Added
+
+- **Data is saved to disk,** about ten times a second, and is there again after a restart. A crash can lose the last moment of writes, but never leaves half of one. [How it works](./docs/configuration.md#saved-data).
+- The data file is made smaller at startup when much of it is unused.
+- `onDisconnect` writes are saved too. After a crash, the server makes them when it starts.
+- The `[data]` settings choose the folder, or turn saving off.
+
 ### Changed
 
+- **The downloads take about five times as many writes a second:** about 700,000 instead of 140,000, from 50 clients on one laptop. [How it was measured](./docs/benchmarks.md#writing-as-fast-as-possible). In return, an idle server uses 12 MB of memory instead of 4.
+- **Each connection takes about a tenth of the memory:** 10,000 clients need about 200 MB instead of 2 GB. [What 10,000 clients need](./docs/benchmarks.md#10000-clients).
 - The server and `ishana-core` are now licensed under Apache-2.0 instead of AGPL-3.0-only. Version 0.1.0 stays under AGPL-3.0-only.
+- When the server stops, it now takes as long as it needs to save the data. Connections still have 5 seconds to close.
 - Contributors sign off each commit with `git commit -s`, instead of signing a contributor agreement. [How to sign off](./CONTRIBUTING.md#license-and-sign-off).
 
 ## [0.1.0] - 2026-12-29

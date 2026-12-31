@@ -17,7 +17,7 @@ use tracing::debug;
 
 use crate::client::{Client, Slot, Writer};
 use crate::config::Limits;
-use crate::engine::{Command, Job};
+use crate::engine::{Command, Job, Registered};
 use crate::keys::{KeyHash, Keys};
 use crate::server::{Timings, unix_time};
 
@@ -260,7 +260,7 @@ fn sign_in(text: &str, keys: &Keys) -> Result<(u64, Option<KeyHash>), Refused> {
 }
 
 /// Turns an operation into work for the engine, or `None` for `ping`.
-fn command(operation: Operation) -> Result<Option<Command>, Error> {
+pub(crate) fn command(operation: Operation) -> Result<Option<Command>, Error> {
     Ok(Some(match operation {
         Operation::Ping => return Ok(None),
         Operation::Get { path } => Command::Get(parse(&path)?),
@@ -269,12 +269,18 @@ fn command(operation: Operation) -> Result<Option<Command>, Error> {
         Operation::Delete { path } => Command::Write(Edit::delete(parse(&path)?)),
         Operation::Subscribe { path } => Command::Subscribe(parse(&path)?),
         Operation::Unsubscribe { sub } => Command::Unsubscribe(sub),
-        Operation::OnDisconnect(action) => match action {
-            OnDisconnect::Set { path, value } => Command::OnDisconnect(set(&path, value)?),
-            OnDisconnect::Update { path, values } => Command::OnDisconnect(update(&path, values)?),
-            OnDisconnect::Delete { path } => Command::OnDisconnect(Edit::delete(parse(&path)?)),
-            OnDisconnect::Cancel { path } => Command::CancelOnDisconnect(parse(&path)?),
-        },
+        Operation::OnDisconnect(action) => {
+            // The action is kept too, so that it can be saved.
+            let edit = match action.clone() {
+                OnDisconnect::Set { path, value } => set(&path, value)?,
+                OnDisconnect::Update { path, values } => update(&path, values)?,
+                OnDisconnect::Delete { path } => Edit::delete(parse(&path)?),
+                OnDisconnect::Cancel { path } => {
+                    return Ok(Some(Command::CancelOnDisconnect(parse(&path)?)));
+                }
+            };
+            Command::OnDisconnect(Registered::new(action, edit))
+        }
         Operation::Auth { .. } => {
             let message = "this connection has already sent \"auth\"";
             return Err(Error::new(ErrorCode::BadRequest, message));

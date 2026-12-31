@@ -34,6 +34,7 @@ jobs:
           test -s "docs/releases/$version.md"
           grep -q "^## \[$version\] - " CHANGELOG.md
       - run: cargo test --workspace --locked
+      - run: sudo apt-get update && sudo apt-get install --yes musl-tools
       - run: scripts/package.sh ${{ matrix.arch }}
       - run: scripts/check-package.sh target/dist/*.tar.gz
       - uses: actions/upload-artifact@v7

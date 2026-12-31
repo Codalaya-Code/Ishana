@@ -169,6 +169,10 @@ impl Snapshot {
     pub fn get(&self, path: &Path) -> Option<&Node> {
         self.root.as_ref()?.get(path.keys())
     }
+
+    pub(crate) fn root(&self) -> Option<&Node> {
+        self.root.as_ref()
+    }
 }
 
 /// One JSON tree held in memory.
@@ -190,6 +194,13 @@ enum Target<'a> {
 impl Database {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Goes on from the revision and the time of a saved database, after its
+    /// values have been set again.
+    pub fn resume(&mut self, revision: u64, time: u64) {
+        self.current.revision = revision;
+        self.time = time;
     }
 
     /// The number of writes so far that changed something.
@@ -215,6 +226,11 @@ impl Database {
     /// children alone. A child set to `null` is deleted.
     pub fn update(&mut self, path: &Path, values: Map<String, Value>) -> Result<Write, WriteError> {
         self.apply(Edit::update(path.clone(), values)?)
+    }
+
+    /// The server time that was last set.
+    pub fn time(&self) -> u64 {
+        self.time
     }
 
     /// Sets the time to write where a value asks for the server time. It never

@@ -182,7 +182,7 @@ This is what a subscription to `/users/user_1` receives:
 
 ## Server time
 
-Write `{".sv":"timestamp"}` in place of a value, and the server stores its own clock there, in milliseconds since 1970-01-01 UTC. It never goes backwards while the server runs. Firebase uses the same marker.
+Write `{".sv":"timestamp"}` in place of a value, and the server stores its own clock there, in milliseconds since 1970-01-01 UTC. It never goes backwards, except that a crash can lose the last moment. Firebase uses the same marker.
 
 ```text
 client  {"id":8,"op":"set","path":"/messages/m1","value":{"text":"Hi","sentAt":{".sv":"timestamp"}}}
@@ -265,7 +265,7 @@ Nothing carries over to a new connection. The client must send `auth`, subscribe
 
 - Wait before each new attempt: about 1 second at first, doubling up to 30 seconds, with some randomness so that clients do not all return at once.
 - If the connection ended before a reply came, the write may or may not have been made. Read the value to find out.
-- Do not compare `rev` between connections. In v0.1.0 it starts again at 0 when the server restarts.
+- Do not compare `rev` between connections. It can go back when the server restarts: a crash can lose the last writes, and a server that keeps data in memory only starts again at 0.
 
 ## WebSocket
 

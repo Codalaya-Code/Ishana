@@ -324,6 +324,54 @@ proptest! {
         prop_assert!(watchers.is_empty());
     }
 
+    /// Saves only what `changes_since` reports, now and then, as a server does.
+    #[test]
+    fn a_saved_copy_is_always_complete(
+        operations in vec((operation(), any::<bool>()), 1..40),
+    ) {
+        let mut db = Database::new();
+        let mut model = Model::default();
+        let mut last = db.snapshot();
+        let mut saved: BTreeMap<String, String> = BTreeMap::new();
+
+        for (operation, save) in &operations {
+            let _ = model.apply(operation);
+            let _ = apply(&mut db, operation);
+            if !save {
+                continue;
+            }
+            let now = db.snapshot();
+            let mut told = BTreeSet::new();
+            now.changes_since(&last, |path, value| {
+                prop_assert!(told.insert(path.to_string()), "told twice about {path}");
+                match value {
+                    Some(value) => {
+                        prop_assert!(!matches!(value, Node::Object(_)));
+                        let text = serde_json::to_string(value).unwrap();
+                        prop_assert_ne!(saved.insert(path.to_string(), text.clone()), Some(text));
+                    }
+                    None => prop_assert!(saved.remove(&path.to_string()).is_some()),
+                }
+                Ok(())
+            })?;
+            last = now;
+
+            let expected: BTreeMap<String, String> = model
+                .leaves
+                .iter()
+                .map(|(keys, value)| (path(keys).to_string(), value.to_string()))
+                .collect();
+            prop_assert_eq!(&saved, &expected);
+
+            let mut loaded = Database::new();
+            for (path, text) in &saved {
+                let value = serde_json::from_str(text).unwrap();
+                loaded.set(&path.parse().unwrap(), value).unwrap();
+            }
+            prop_assert_eq!(loaded.get(&Path::root()), db.get(&Path::root()));
+        }
+    }
+
     #[test]
     fn children_are_always_in_key_order(names in vec("-?[0-9a-c]{1,3}", 1..40)) {
         let mut db = Database::new();

@@ -14,6 +14,8 @@ pub struct Config {
     /// The address and port to listen on.
     pub listen: SocketAddr,
     pub keys: Keys,
+    /// The folder to save the data in, or `None` to keep it in memory only.
+    pub data: Option<PathBuf>,
     pub logs: Logs,
     pub limits: Limits,
 }
@@ -26,8 +28,16 @@ struct File {
     listen: SocketAddr,
     open: bool,
     keys: Vec<KeyEntry>,
+    data: Data,
     logs: Logs,
     limits: Limits,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Data {
+    save: bool,
+    folder: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -84,6 +94,7 @@ impl Default for Config {
         Self {
             listen: (Ipv4Addr::LOCALHOST, 5656).into(),
             keys: Keys::open(),
+            data: Some(Data::default().folder),
             logs: Logs::default(),
             limits: Limits::default(),
         }
@@ -97,8 +108,18 @@ impl Default for File {
             listen: config.listen,
             open: false,
             keys: Vec::new(),
+            data: Data::default(),
             logs: config.logs,
             limits: config.limits,
+        }
+    }
+}
+
+impl Default for Data {
+    fn default() -> Self {
+        Self {
+            save: true,
+            folder: "ishana-data".into(),
         }
     }
 }
@@ -158,9 +179,13 @@ impl Config {
                 );
             }
         };
+        if file.data.folder.as_os_str().is_empty() {
+            return Err("data.folder is empty. To save nothing, set `save = false`".into());
+        }
         Ok(Self {
             listen: file.listen,
             keys,
+            data: file.data.save.then_some(file.data.folder),
             logs: file.logs,
             limits,
         })
@@ -191,6 +216,15 @@ mod tests {
     fn the_example_file_shows_the_defaults() {
         let example = include_str!("../../../ishana.example.toml");
         assert_eq!(Config::parse(example), Ok(Config::default()));
+    }
+
+    #[test]
+    fn data_is_saved_unless_the_file_says_no() {
+        let data = |text| Config::parse(&format!("open = true\n[data]\n{text}"));
+        assert_eq!(data("").unwrap().data, Some("ishana-data".into()));
+        assert_eq!(data("folder = \"/a\"").unwrap().data, Some("/a".into()));
+        assert_eq!(data("save = false").unwrap().data, None);
+        assert!(data("folder = \"\"").unwrap_err().contains("save = false"));
     }
 
     #[test]

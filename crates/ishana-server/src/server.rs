@@ -5,18 +5,19 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
+use std::sync::mpsc as threads;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{path, thread};
 
 use axum::Router;
-use axum::extract::{State, WebSocketUpgrade};
+use axum::extract::{State as Extract, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
 use axum::serve::ListenerExt;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time;
+use tokio::{task, time};
 use tracing::{info, warn};
 
 use crate::config::{Config, Limits};
@@ -24,6 +25,7 @@ use crate::connection::{self, Context};
 use crate::demo;
 use crate::engine::{self, Job};
 use crate::keys::Keys;
+use crate::store::{self, Loaded, State, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -36,15 +38,25 @@ pub enum StartError {
         address: SocketAddr,
         error: io::Error,
     },
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
     #[error("the engine failed, so the data can no longer be trusted")]
     Engine,
+    #[error("the data can no longer be saved: {0}")]
+    Store(#[from] StoreError),
+    #[error("the saver failed, so the data can no longer be saved")]
+    Saver,
     #[error("the server stopped accepting connections")]
     Listener,
 }
+
+/// Every connection holds a buffer of this size, even when it is quiet. The
+/// library's 128 KiB would take 1.3 GB for 10,000 clients, and is slower too.
+const READ_BUFFER: usize = 4 * 1024;
 
 /// How long the server waits for things. The defaults are part of the protocol,
 /// so only tests should change them.
@@ -58,7 +70,8 @@ pub struct Timings {
     pub silence: Duration,
     /// For a client to answer when the server closes the connection.
     pub linger: Duration,
-    /// For everything to finish when the server stops.
+    /// For every connection to close when the server stops. Saving the data after
+    /// that takes as long as it needs.
     pub shutdown: Duration,
 }
 
@@ -105,8 +118,11 @@ impl KeyControl {
     }
 }
 
-/// A server that has its port and is ready to run.
+/// A server that has its data and its port, and is ready to run.
 pub struct Server {
+    loaded: Loaded,
+    /// `None` if the data is kept in memory only.
+    store: Option<Store>,
     listener: TcpListener,
     address: SocketAddr,
     keys: watch::Sender<Arc<Keys>>,
@@ -129,16 +145,32 @@ struct Shared {
 }
 
 impl Server {
+    /// Loads the saved data, and then takes the port.
     pub async fn bind(config: &Config) -> Result<Self, StartError> {
         let address = config.listen;
         if config.keys.is_open() && !address.ip().is_loopback() {
             return Err(StartError::NotLocal(address));
         }
+        let (store, loaded) = match config.data.clone() {
+            Some(folder) => {
+                let opening = task::spawn_blocking(move || {
+                    let opened = Store::open(&folder);
+                    let path = path::absolute(&folder).unwrap_or(folder);
+                    info!("the data is in {}", path.display());
+                    opened
+                });
+                let (store, loaded) = opening.await.expect("opening the data does not panic")?;
+                (Some(store), loaded)
+            }
+            None => (None, Loaded::default()),
+        };
         let failed = |error| StartError::Listen { address, error };
         let listener = TcpListener::bind(address).await.map_err(failed)?;
         let address = listener.local_addr().map_err(failed)?;
         let (jobs, waiting) = mpsc::channel(engine::QUEUE);
         Ok(Self {
+            loaded,
+            store,
             listener,
             address,
             keys: watch::Sender::new(Arc::new(config.keys.clone())),
@@ -169,17 +201,26 @@ impl Server {
     }
 
     /// Runs until `stop` completes, then finishes the waiting requests and
-    /// closes every connection.
+    /// closes every connection, and saves the data one last time.
     pub async fn run(self, stop: impl Future<Output = ()>) -> Result<(), ServerError> {
         // If the engine panics, `ended` is dropped, and `engine` gets an error.
         let (ended, mut engine) = oneshot::channel();
-        let (waiting, limits) = (self.waiting, self.limits);
+        let (waiting, limits, loaded) = (self.waiting, self.limits, self.loaded);
+        let engine_jobs = self.jobs.downgrade();
+        let memory_only = self.store.is_none();
+        let (states, mut saver) = match self.store {
+            Some(store) => {
+                let (states, saver) = start_saver(store, self.jobs.downgrade())?;
+                (Some(states), Some(saver))
+            }
+            None => (None, None),
+        };
         let keys = Arc::clone(&self.keys.borrow());
         let (open_mode, key_count) = (keys.is_open(), keys.count());
         thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                engine::run(waiting, keys, limits);
+                engine::run(waiting, keys, limits, loaded, states);
                 let _ = ended.send(());
             })
             .map_err(|_| ServerError::Engine)?;
@@ -222,11 +263,14 @@ impl Server {
         if !self.address.ip().is_loopback() {
             warn!("other computers can connect, so provide HTTPS with a proxy to keep keys secret");
         }
-        warn!("data is kept in memory only, and is lost when the server stops");
+        if memory_only {
+            warn!("data is kept in memory only, and is lost when the server stops");
+        }
 
         tokio::select! {
             _ = &mut engine => return Err(ServerError::Engine),
             _ = &mut accepting => return Err(ServerError::Listener),
+            Err(error) = saved(&mut saver) => return Err(error),
             () = stop => {}
         }
 
@@ -235,24 +279,52 @@ impl Server {
         let finished = time::timeout(self.timings.shutdown, async {
             let _ = (&mut accepting).await;
             all_closed.recv().await;
-            // Nothing can send requests any more, so the engine ends too.
-            (&mut engine).await
         })
         .await;
-        match finished {
-            Ok(Ok(())) => info!("stopped"),
-            Ok(Err(_)) => return Err(ServerError::Engine),
-            Err(_) => {
-                accepting.abort();
-                warn!("stopped, but some connections did not close in time");
+        if finished.is_err() {
+            accepting.abort();
+            warn!("some connections did not close in time");
+            if let Some(jobs) = engine_jobs.upgrade() {
+                let _ = jobs.send(Job::Stop).await;
             }
         }
+        // Otherwise nothing can send requests any more, so the engine ends by
+        // itself. The data has to be saved, however long that takes.
+        engine.await.map_err(|_| ServerError::Engine)?;
+        saved(&mut saver).await?;
+        info!("stopped");
         Ok(())
     }
 }
 
+type Saver = oneshot::Receiver<Result<(), StoreError>>;
+
+/// Starts the thread that saves the data. It says how it ended.
+fn start_saver(
+    store: Store,
+    jobs: mpsc::WeakSender<Job>,
+) -> Result<(threads::Sender<State>, Saver), ServerError> {
+    let (states, waiting) = threads::channel();
+    let (ended, saver) = oneshot::channel();
+    thread::Builder::new()
+        .name("saver".into())
+        .spawn(move || {
+            let _ = ended.send(store::run(store, &jobs, &waiting));
+        })
+        .map_err(|_| ServerError::Saver)?;
+    Ok((states, saver))
+}
+
+/// Completes when the saver has ended. Without one, there is nothing to save.
+async fn saved(saver: &mut Option<Saver>) -> Result<(), ServerError> {
+    match saver {
+        Some(saver) => Ok(saver.await.map_err(|_| ServerError::Saver)??),
+        None => Ok(()),
+    }
+}
+
 async fn connect(
-    State(shared): State<Arc<Shared>>,
+    Extract(shared): Extract<Arc<Shared>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -273,6 +345,7 @@ async fn connect(
     let (number, jobs) = (context.number, context.jobs.clone());
     let open = shared.open.clone();
     upgrade
+        .read_buffer_size(READ_BUFFER)
         .max_message_size(shared.limits.message_bytes)
         .max_frame_size(shared.limits.message_bytes)
         .on_upgrade(async move |socket| {
@@ -343,6 +416,7 @@ mod tests {
     async fn the_server_stops_if_the_engine_fails() {
         let config = Config {
             listen: "127.0.0.1:0".parse().unwrap(),
+            data: None,
             ..Config::default()
         };
         let server = Server::bind(&config).await.unwrap();

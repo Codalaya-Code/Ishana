@@ -21,6 +21,14 @@ open = true
 # read = ["/public", "/status"]
 # write = ["/public/chat"]
 
+[data]
+# Saves the data to disk, about ten times a second. With false, it is kept in
+# memory only, and is lost when the server stops.
+save = true
+# Where to save it. The server makes this folder if it does not exist. A name
+# without "/" in front is looked for where the server is started.
+folder = "ishana-data"
+
 [logs]
 # "error", "warn", "info" or "debug".
 level = "info"

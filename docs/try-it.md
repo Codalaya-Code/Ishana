@@ -5,7 +5,7 @@ Here you type requests yourself and see what the server answers. To build an app
 The client for this is not in the download, so you need [Rust](https://rustup.rs) and a copy of this repository. The first build takes a minute or two.
 
 > [!WARNING]
-> The server keeps data in memory only, so **all data is lost when it stops**. Without access keys it runs in open mode: it accepts connections from this computer only, and lets them read and change everything.
+> The server saves its data in a folder named `ishana-data`, where you start it. Delete the folder while the server is stopped to start with nothing again. Without access keys it runs in open mode: it accepts connections from this computer only, and lets them read and change everything.
 
 **1. Start the server** in one terminal:
 

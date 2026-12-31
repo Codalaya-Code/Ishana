@@ -329,7 +329,10 @@ async fn keys_replace_the_rules_of_open_mode() {
     assert!(page.starts_with("HTTP/1.1 404"), "{page}");
 
     // Other computers are allowed too. This only takes the port.
-    let public = format!("listen = \"0.0.0.0:0\"\n{}", key.entry);
+    let public = format!(
+        "listen = \"0.0.0.0:0\"\n[data]\nsave = false\n{}",
+        key.entry
+    );
     let config = Config::parse(&public).unwrap();
     assert!(Server::bind(&config).await.is_ok());
     let open = Config::parse("open = true\nlisten = \"0.0.0.0:0\"").unwrap();

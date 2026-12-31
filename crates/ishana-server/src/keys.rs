@@ -123,7 +123,7 @@ impl KeyHash {
         Self(Sha256::digest(key).into())
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         let digits = text.strip_prefix(HASH_START)?.as_bytes();
         let digit = |digit: u8| char::from(digit).to_digit(16);
         let mut hash = [0; 32];
