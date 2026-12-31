@@ -30,6 +30,8 @@ pub enum ErrorCode {
     LimitReached,
     /// The write would take the database over its size limit.
     StorageFull,
+    /// The server cannot save changes at the moment, so it accepts none.
+    CannotSave,
     /// The first message was not a valid `auth`.
     AuthRequired,
     /// The access key is not valid.

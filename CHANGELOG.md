@@ -9,6 +9,7 @@ Every change worth knowing about, newest first. The rules for versions and entri
 - **Data is saved to disk,** about ten times a second, and is there again after a restart. A crash can lose the last moment of writes, but never leaves half of one. [How it works](./docs/configuration.md#saved-data).
 - The data file is made smaller at startup when much of it is unused.
 - `onDisconnect` writes are saved too. After a crash, the server makes them when it starts.
+- When the disk is full or fails, the server refuses writes with the new error `cannot_save`, keeps answering reads, and goes on by itself when saving works again. `/health` answers with status 503 during that time. [What to do](./docs/configuration.md#when-the-disk-is-full-or-fails).
 - The `[data]` settings choose the folder, or turn saving off.
 
 ### Changed

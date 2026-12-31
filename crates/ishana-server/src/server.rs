@@ -25,6 +25,7 @@ use crate::connection::{self, Context};
 use crate::demo;
 use crate::engine::{self, Job};
 use crate::keys::Keys;
+use crate::saving::{self, Saving};
 use crate::store::{self, Loaded, State, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -46,7 +47,7 @@ pub enum StartError {
 pub enum ServerError {
     #[error("the engine failed, so the data can no longer be trusted")]
     Engine,
-    #[error("the data can no longer be saved: {0}")]
+    #[error("the last changes could not be saved: {0}")]
     Store(#[from] StoreError),
     #[error("the saver failed, so the data can no longer be saved")]
     Saver,
@@ -73,6 +74,8 @@ pub struct Timings {
     /// For every connection to close when the server stops. Saving the data after
     /// that takes as long as it needs.
     pub shutdown: Duration,
+    /// For one save, before writes are refused.
+    pub save: Duration,
 }
 
 impl Default for Timings {
@@ -83,6 +86,7 @@ impl Default for Timings {
             silence: Duration::from_secs(40),
             linger: Duration::from_secs(1),
             shutdown: Duration::from_secs(5),
+            save: Duration::from_secs(30),
         }
     }
 }
@@ -142,6 +146,7 @@ struct Shared {
     limits: Limits,
     timings: Timings,
     connections: AtomicU64,
+    saving: Arc<Saving>,
 }
 
 impl Server {
@@ -208,19 +213,23 @@ impl Server {
         let (waiting, limits, loaded) = (self.waiting, self.limits, self.loaded);
         let engine_jobs = self.jobs.downgrade();
         let memory_only = self.store.is_none();
+        let saving = Arc::new(Saving::default());
         let (states, mut saver) = match self.store {
             Some(store) => {
-                let (states, saver) = start_saver(store, self.jobs.downgrade())?;
+                let (states, saver) =
+                    start_saver(store, self.jobs.downgrade(), Arc::clone(&saving))?;
+                tokio::spawn(saving::watch(Arc::downgrade(&saving), self.timings.save));
                 (Some(states), Some(saver))
             }
             None => (None, None),
         };
         let keys = Arc::clone(&self.keys.borrow());
         let (open_mode, key_count) = (keys.is_open(), keys.count());
+        let engine_saving = Arc::clone(&saving);
         thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                engine::run(waiting, keys, limits, loaded, states);
+                engine::run(waiting, keys, limits, loaded, engine_saving, states);
                 let _ = ended.send(());
             })
             .map_err(|_| ServerError::Engine)?;
@@ -228,7 +237,7 @@ impl Server {
         let (open, mut all_closed) = mpsc::channel(1);
         let mut routes = Router::new()
             .route("/ws", any(connect))
-            .route("/health", get(async || "ok"));
+            .route("/health", get(health));
         if open_mode {
             routes = routes.merge(demo::routes());
         }
@@ -240,6 +249,7 @@ impl Server {
             limits: self.limits,
             timings: self.timings,
             connections: AtomicU64::new(0),
+            saving,
         }));
         // Small messages should leave at once instead of waiting for more.
         let listener = self.listener.tap_io(|stream| {
@@ -303,13 +313,14 @@ type Saver = oneshot::Receiver<Result<(), StoreError>>;
 fn start_saver(
     store: Store,
     jobs: mpsc::WeakSender<Job>,
+    saving: Arc<Saving>,
 ) -> Result<(threads::Sender<State>, Saver), ServerError> {
     let (states, waiting) = threads::channel();
     let (ended, saver) = oneshot::channel();
     thread::Builder::new()
         .name("saver".into())
         .spawn(move || {
-            let _ = ended.send(store::run(store, &jobs, &waiting));
+            let _ = ended.send(store::run(store, &jobs, &waiting, &saving));
         })
         .map_err(|_| ServerError::Saver)?;
     Ok((states, saver))
@@ -320,6 +331,15 @@ async fn saved(saver: &mut Option<Saver>) -> Result<(), ServerError> {
     match saver {
         Some(saver) => Ok(saver.await.map_err(|_| ServerError::Saver)??),
         None => Ok(()),
+    }
+}
+
+/// For monitoring. A server that takes no writes still answers reads, so this is
+/// no reason to restart it.
+async fn health(Extract(shared): Extract<Arc<Shared>>) -> Response {
+    match shared.saving.problem() {
+        None => "ok".into_response(),
+        Some(problem) => (StatusCode::SERVICE_UNAVAILABLE, problem.message()).into_response(),
     }
 }
 

@@ -7,19 +7,24 @@ use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use imbl::ordmap::DiffItem;
 use ishana_core::{Database, Node, Path, Snapshot};
 use redb::{Builder, CompactionMode, ReadableDatabase, ReadableTable, TableDefinition};
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::engine::{Job, OnDisconnects, Registered};
 use crate::keys::KeyHash;
+use crate::saving::{Problem, Saving};
 
 /// How long the saver waits after each save, so that many writes share one.
 const PAUSE: Duration = Duration::from_millis(100);
+
+/// How long the saver waits before it tries a failed save again. With much data
+/// a try takes a while, so then it waits longer.
+const RETRY: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 
 /// The data is in memory already, so the storage needs no large cache.
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -79,10 +84,21 @@ pub(crate) struct Loaded {
     pub on_disconnect: OnDisconnects,
 }
 
+/// Opens the file, the first time and after each failure.
+type Open = Box<dyn Fn() -> Result<redb::Database, redb::DatabaseError> + Send>;
+
 pub(crate) struct Store {
-    database: redb::Database,
+    open: Open,
+    /// `None` after a failure. The storage refuses all work then, until the file
+    /// is opened again.
+    database: Option<redb::Database>,
     /// What the file holds.
     saved: State,
+    /// How many saves the file has had.
+    saves: u64,
+    /// What the last save would have written, if it failed. It may have reached
+    /// the file anyway.
+    unsure: Option<State>,
     /// The size of all paths and values when the file was opened.
     loaded_bytes: u64,
     /// Keeps other servers out of the folder.
@@ -118,15 +134,16 @@ impl Store {
             drop(database);
             finish_file(&unfinished, &file, folder).map_err(failed)?;
         }
-        let open = || {
+        let path = file.clone();
+        let open = move || {
             Builder::new()
                 .set_cache_size(CACHE_BYTES)
                 // Finds damage now, instead of failing in the middle of the work.
                 .set_check_integrity_on_open(true)
-                .open(&file)
+                .open(&path)
         };
         let size = || fs::metadata(&file).map(|file| file.len()).map_err(failed);
-        let (mut store, mut loaded) = Self::load(open()?)?;
+        let (mut store, loaded) = Self::load(Box::new(open))?;
         let before = size()?;
         if is_wasteful(before, store.loaded_bytes) {
             info!("making the data file smaller, which can take a moment");
@@ -138,10 +155,9 @@ impl Store {
                 ),
                 Err(error) => {
                     // This happens if there is no space left to move things. It
-                    // harms no data, but the file has to be opened again.
+                    // harms no data.
                     warn!("the data file stays as it is: {error}");
-                    drop(store);
-                    (store, loaded) = Self::load(open()?)?;
+                    store.reopen()?;
                 }
             }
         }
@@ -152,11 +168,16 @@ impl Store {
     /// Gives unused space in the file back. The file is as safe during this as
     /// during a save.
     fn compact(&mut self) -> Result<(), StoreError> {
-        self.database.compact(CompactionMode::Maximum)?;
+        if let Some(mut database) = self.database.take() {
+            database.compact(CompactionMode::Maximum)?;
+            self.database = Some(database);
+        }
         Ok(())
     }
 
-    fn load(database: redb::Database) -> Result<(Self, Loaded), StoreError> {
+    fn load(open: Open) -> Result<(Self, Loaded), StoreError> {
+        let database = open()?;
+        let saves = saves(&database)?;
         let read = database.begin_read()?;
         let about = read.open_table(ABOUT)?;
         let number = |name: &str| -> Result<u64, StoreError> {
@@ -201,8 +222,11 @@ impl Store {
             on_disconnect: on_disconnect.clone(),
         };
         let store = Self {
-            database,
+            open,
+            database: Some(database),
             saved,
+            saves,
+            unsure: None,
             loaded_bytes,
             _lock: None,
         };
@@ -213,14 +237,49 @@ impl Store {
         Ok((store, loaded))
     }
 
+    /// Opens the file again if something failed, and finds out what it holds.
+    fn reopen(&mut self) -> Result<(), StoreError> {
+        if self.database.is_some() {
+            return Ok(());
+        }
+        let database = (self.open)()?;
+        let saves = saves(&database)?;
+        if saves != self.saves {
+            // The last save did reach the file, although it failed.
+            let state = self.unsure.take().filter(|_| saves == self.saves + 1);
+            let changed = || StoreError::Damaged("another program has changed it".into());
+            self.saved = state.ok_or_else(changed)?;
+            self.saves = saves;
+        }
+        self.unsure = None;
+        self.database = Some(database);
+        Ok(())
+    }
+
     /// Saves everything that changed since the last time, or nothing at all.
+    /// After a failure, this can be tried again with the same state or a newer
+    /// one.
     pub fn save(&mut self, state: State) -> Result<(), StoreError> {
+        self.reopen()?;
         if state.data.revision() == self.saved.data.revision()
             && state.on_disconnect.ptr_eq(&self.saved.on_disconnect)
         {
             return Ok(());
         }
-        let mut write = self.database.begin_write()?;
+        let result = self.write(&state);
+        if result.is_ok() {
+            self.saved = state;
+            self.saves += 1;
+        } else {
+            self.database = None;
+            self.unsure = Some(state);
+        }
+        result
+    }
+
+    fn write(&self, state: &State) -> Result<(), StoreError> {
+        let database = self.database.as_ref().ok_or(redb::Error::DatabaseClosed)?;
+        let mut write = database.begin_write()?;
         write.set_two_phase_commit(true);
         {
             let mut values = write.open_table(VALUES)?;
@@ -259,11 +318,18 @@ impl Store {
             let mut about = write.open_table(ABOUT)?;
             about.insert("revision", state.data.revision())?;
             about.insert("time", state.time)?;
+            about.insert("saves", self.saves + 1)?;
         }
         write.commit()?;
-        self.saved = state;
         Ok(())
     }
+}
+
+fn saves(database: &redb::Database) -> Result<u64, StoreError> {
+    let about = database.begin_read()?.open_table(ABOUT)?;
+    let saves = about.get("saves")?;
+    // A new file has none yet.
+    Ok(saves.map_or(0, |saves| saves.value()))
 }
 
 /// Whether much of the file is unused. Some always is, and gets used by later
@@ -318,21 +384,53 @@ fn finish_file(unfinished: &FilePath, file: &FilePath, folder: &FilePath) -> io:
 
 /// Saves what the engine sends, and asks it for more after each pause. Ends
 /// after the last state, which the engine sends by itself.
+///
+/// If a save fails, it tries again until that works. Only a failure at the end is
+/// returned, because then the last changes are lost.
 pub(crate) fn run(
     mut store: Store,
     jobs: &mpsc::WeakSender<Job>,
     states: &Receiver<State>,
+    saving: &Saving,
 ) -> Result<(), StoreError> {
+    // The state that could not be saved, and when to try again.
+    let mut failed: Option<(State, Duration)> = None;
     loop {
-        match states.recv_timeout(PAUSE) {
-            Ok(state) => store.save(state)?,
-            Err(RecvTimeoutError::Timeout) => {
+        let pause = failed.as_ref().map_or(PAUSE, |(_, wait)| *wait);
+        let state = match (states.recv_timeout(pause), failed.take()) {
+            // This one was on its way when the save failed.
+            (Ok(state), Some((_, wait))) => {
+                failed = Some((state, wait));
+                continue;
+            }
+            (Ok(state), None) | (Err(RecvTimeoutError::Timeout), Some((state, _))) => state,
+            (Err(RecvTimeoutError::Timeout), None) => {
                 // Without a sender, the engine is about to end.
                 if let Some(jobs) = jobs.upgrade() {
                     let _ = jobs.blocking_send(Job::Save);
                 }
+                continue;
             }
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            (Err(RecvTimeoutError::Disconnected), None) => return Ok(()),
+            (Err(RecvTimeoutError::Disconnected), Some((state, _))) => return store.save(state),
+        };
+        let start = Instant::now();
+        saving.begin();
+        let result = store.save(state.clone());
+        let before = saving.problem();
+        saving.end(result.is_ok());
+        match result {
+            Ok(()) if before.is_some() => info!("saving works again, so writes are accepted"),
+            Ok(()) => {}
+            Err(error) => {
+                if before == Some(Problem::Failing) {
+                    debug!("still cannot save: {error}");
+                } else {
+                    error!("cannot save, so writes are refused until it works again: {error}");
+                }
+                let wait = (start.elapsed() * 10).clamp(RETRY.0, RETRY.1);
+                failed = Some((state, wait));
+            }
         }
     }
 }

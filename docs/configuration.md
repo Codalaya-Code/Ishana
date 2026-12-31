@@ -50,7 +50,7 @@ The server saves what has changed about ten times a second, and loads it again w
 - **A normal stop loses nothing.** The server saves everything before it exits.
 - **A crash or a power cut can lose the last moment.** The server answers a write before it is saved, so usually the last 0.1 seconds or so are lost, and more if the disk is busy. What was saved before that is safe, and a write is never saved in part.
 - **`onDisconnect` writes survive too.** After a crash, the server makes them when it starts, so nobody stays "online".
-- **If saving fails,** for example because the disk is full, the server logs why and stops.
+- **If saving fails,** for example because the disk is full, the server refuses writes and keeps answering reads. [What to do](#when-the-disk-is-full-or-fails).
 - **All data still has to fit in memory.** The file can take several times the space of the data. When the server starts and much of the file is unused, it makes the file smaller first.
 - **The files are not encrypted.** Only the user who runs the server can read them.
 - **One folder is for one server.** A second one refuses to start.
@@ -107,7 +107,15 @@ This works on Linux and macOS, and only for keys: other settings need a restart.
 
 Logs go to standard error. They never include data or access keys. At the `debug` level they show each connection and the name of its key.
 
-`GET /health` answers `ok` while the server is running.
+`GET /health` answers `ok` with status 200 while all is well. If the server cannot save, it answers with status 503 and the reason. Let your monitoring tell you about that, but do not restart the server because of it: it still answers reads, and a restart loses what it could not save.
+
+### When the disk is full or fails
+
+The server keeps running. It refuses writes with the error `cannot_save`, and reads and live updates go on. This also happens if one save takes longer than 30 seconds, because too much could be lost in a crash.
+
+- **Make space on the disk, or repair it.** The server tries again by itself, after a second at first and at most a minute apart, and then accepts writes again. No restart is needed.
+- **Deleting data in Ishana does not help,** because that is a write too, and the file does not shrink while the server runs.
+- **Nothing that was accepted is lost,** as long as the server keeps running. If you stop it before it can save again, it loses the changes since the last save, says so in the log, and exits with an error.
 
 ## Stop the server
 
