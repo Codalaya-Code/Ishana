@@ -13,5 +13,10 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Slower to build, but the server takes about 7% more writes a second.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [profile.bench]
 debug = false

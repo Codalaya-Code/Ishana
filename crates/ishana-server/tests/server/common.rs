@@ -31,6 +31,7 @@ impl TestServer {
         let config = Config {
             listen: "127.0.0.1:0".parse().unwrap(),
             limits,
+            data: None,
             ..Config::default()
         };
         Self::start_config(&config, timings).await
@@ -111,7 +112,8 @@ impl TestKey {
 
 pub fn with_keys(keys: &[&TestKey]) -> Config {
     let entries: String = keys.iter().map(|key| key.entry.as_str()).collect();
-    Config::parse(&format!("listen = \"127.0.0.1:0\"\n{entries}")).unwrap()
+    let start = "listen = \"127.0.0.1:0\"\n[data]\nsave = false\n";
+    Config::parse(&format!("{start}{entries}")).unwrap()
 }
 
 pub struct Client {

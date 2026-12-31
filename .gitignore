@@ -2,3 +2,6 @@
 
 # Your own config file
 /ishana.toml
+
+# What a server started here saves
+/ishana-data/

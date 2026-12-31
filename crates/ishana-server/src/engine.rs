@@ -6,20 +6,27 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::mpsc as threads;
 
+use imbl::OrdMap;
 use ishana_core::{Access, Change, Database, Edit, Forbidden, Path, Watchers, Write, WriteError};
-use ishana_protocol::{Error, ErrorCode, Reply, Success};
+use ishana_protocol::{Error, ErrorCode, OnDisconnect, Operation, Reply, Request, Success};
 use tokio::sync::mpsc;
-use tracing::debug;
+use tracing::{debug, info};
 
 use crate::client::{Client, Data, Event, Slot};
 use crate::config::Limits;
-use crate::keys::Keys;
+use crate::connection;
+use crate::keys::{KeyHash, Keys};
 use crate::server::unix_time;
+use crate::store::{Loaded, State};
 
 /// How many requests can wait for the engine. When the queue is full,
 /// connections stop reading, which slows their clients down.
 pub(crate) const QUEUE: usize = 1024;
+
+/// How many requests the engine takes from the queue at once.
+const BATCH: usize = 64;
 
 pub(crate) enum Job {
     /// One valid request, and where its answer goes.
@@ -36,6 +43,10 @@ pub(crate) enum Job {
     Keys(Arc<Keys>),
     /// The connection has ended, and sends nothing after this.
     Left { client: u64 },
+    /// The saver is ready for the newest state.
+    Save,
+    /// Connections that did not close in time must not keep the engine going.
+    Stop,
 }
 
 pub(crate) enum Command {
@@ -43,43 +54,109 @@ pub(crate) enum Command {
     Write(Edit),
     Subscribe(Path),
     Unsubscribe(u64),
-    OnDisconnect(Edit),
+    OnDisconnect(Box<Registered>),
     CancelOnDisconnect(Path),
     #[cfg(test)]
     Fail,
 }
 
-/// Runs jobs one at a time, until nothing can send any more.
-pub(crate) fn run(mut jobs: mpsc::Receiver<Job>, keys: Arc<Keys>, limits: Limits) {
+/// Every registered `onDisconnect` write, by its client and a number that goes
+/// up. Copies are cheap, so one can be saved with each snapshot.
+pub(crate) type OnDisconnects = OrdMap<(u64, u64), Arc<Registered>>;
+
+/// One `onDisconnect` write.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Registered {
+    /// The key that the client signed in with.
+    pub key: Option<KeyHash>,
+    /// The request as text, for saving it.
+    pub request: String,
+    edit: Edit,
+}
+
+impl Registered {
+    /// The key is added when the engine registers the write.
+    pub fn new(action: OnDisconnect, edit: Edit) -> Box<Self> {
+        let request = Request {
+            id: 0,
+            operation: Operation::OnDisconnect(action),
+        };
+        let request =
+            serde_json::to_string(&request).expect("a request can always be written as JSON");
+        Box::new(Self {
+            key: None,
+            request,
+            edit,
+        })
+    }
+
+    /// Reads a saved request. `None` if it is not an `onDisconnect` write.
+    pub fn from_text(key: Option<KeyHash>, request: &str) -> Option<Arc<Self>> {
+        let operation = Request::parse(request).ok()?.operation;
+        match connection::command(operation) {
+            Ok(Some(Command::OnDisconnect(write))) => Some(Arc::new(Self { key, ..*write })),
+            _ => None,
+        }
+    }
+}
+
+/// Runs jobs one at a time, until nothing can send any more. `states` gets the
+/// newest state when the saver asks for it, and once more at the end.
+pub(crate) fn run(
+    mut jobs: mpsc::Receiver<Job>,
+    keys: Arc<Keys>,
+    limits: Limits,
+    loaded: Loaded,
+    states: Option<threads::Sender<State>>,
+) {
     let mut engine = Engine {
-        database: Database::new(),
+        database: loaded.database,
         watchers: Watchers::new(),
         clients: HashMap::new(),
+        on_disconnect: loaded.on_disconnect,
+        registered: 0,
         keys,
         limits,
     };
-    while let Some(job) = jobs.blocking_recv() {
-        match job {
-            Job::Request {
-                id,
-                command,
-                client,
-                slot,
-            } => engine.answer(id, command, &client, slot),
-            Job::Cancel { client, sub } => {
-                engine.unsubscribe(client, sub);
+    engine.finish_last_run();
+    // This only fails if the saver has failed, and the server is stopping.
+    let save = |engine: &Engine| states.as_ref().map(|states| states.send(engine.state()));
+    // Taking many at once saves a trip to the queue for each.
+    let mut batch = Vec::with_capacity(BATCH);
+    'working: while jobs.blocking_recv_many(&mut batch, BATCH) > 0 {
+        for job in batch.drain(..) {
+            match job {
+                Job::Request {
+                    id,
+                    command,
+                    client,
+                    slot,
+                } => engine.answer(id, command, &client, slot),
+                Job::Cancel { client, sub } => {
+                    engine.unsubscribe(client, sub);
+                }
+                Job::Keys(keys) => engine.replace_keys(keys),
+                Job::Left { client } => engine.left(client),
+                Job::Save => {
+                    save(&engine);
+                }
+                Job::Stop => break 'working,
             }
-            Job::Keys(keys) => engine.replace_keys(keys),
-            Job::Left { client } => engine.left(client),
         }
     }
+    save(&engine);
 }
 
 struct Engine {
     database: Database,
     watchers: Watchers<Watcher>,
-    /// Clients that have a subscription or an `onDisconnect` write.
-    clients: HashMap<u64, State>,
+    /// Clients that have had a subscription.
+    clients: HashMap<u64, Watching>,
+    /// Each client's writes are in the order they will run, with one for each
+    /// path.
+    on_disconnect: OnDisconnects,
+    /// How many `onDisconnect` writes were registered so far.
+    registered: u64,
     keys: Arc<Keys>,
     limits: Limits,
 }
@@ -90,12 +167,10 @@ struct Watcher {
     sub: u64,
 }
 
-struct State {
+struct Watching {
     client: Client,
     last_sub: u64,
     subs: BTreeMap<u64, Path>,
-    /// In the order they will run, with one for each path.
-    on_disconnect: Vec<Edit>,
 }
 
 impl Engine {
@@ -108,7 +183,7 @@ impl Engine {
                 rev: self.database.revision(),
                 value: self.value(&path),
             }),
-            Command::Write(edit) => self.write(client, edit).map(|write| {
+            Command::Write(edit) => self.write(client.key.as_ref(), edit).map(|write| {
                 change = write.change;
                 Success::Written {
                     rev: write.revision,
@@ -123,10 +198,10 @@ impl Engine {
                     Err(Error::new(ErrorCode::UnknownSubscription, message))
                 }
             }
-            Command::OnDisconnect(edit) => self.on_disconnect(client, edit),
+            Command::OnDisconnect(write) => self.register(client, *write),
             Command::CancelOnDisconnect(path) => {
-                if let Some(state) = self.clients.get_mut(&client.number) {
-                    state.on_disconnect.retain(|edit| *edit.path() != path);
+                if let Some(place) = self.registered_at(client.number, &path) {
+                    self.on_disconnect.remove(&place);
                 }
                 Ok(Success::Done {})
             }
@@ -150,25 +225,34 @@ impl Engine {
         self.database.get(path).cloned()
     }
 
-    /// What a client can do. With a key that is no longer valid, nothing.
-    fn access(&self, client: &Client) -> Cow<'_, Access> {
-        match self.keys.access(client.key.as_ref()) {
+    fn state(&self) -> State {
+        State {
+            data: self.database.snapshot(),
+            time: self.database.time(),
+            on_disconnect: self.on_disconnect.clone(),
+        }
+    }
+
+    /// What a client with this key can do. If the key is no longer valid,
+    /// nothing.
+    fn access(&self, key: Option<&KeyHash>) -> Cow<'_, Access> {
+        match self.keys.access(key) {
             Some(access) => Cow::Borrowed(access),
             None => Cow::Owned(Access::default()),
         }
     }
 
     fn check_read(&self, client: &Client, path: &Path) -> Result<(), Error> {
-        if self.access(client).can_read(path) {
+        if self.access(client.key.as_ref()).can_read(path) {
             return Ok(());
         }
         let message = format!("no read access to {path}");
         Err(Error::new(ErrorCode::Forbidden, message))
     }
 
-    fn write(&mut self, client: &Client, edit: Edit) -> Result<Write, Error> {
+    fn write(&mut self, key: Option<&KeyHash>, edit: Edit) -> Result<Write, Error> {
         self.database
-            .check(&edit, &self.access(client))
+            .check(&edit, &self.access(key))
             .map_err(forbidden)?;
         self.database.advance_time(unix_time());
         self.database
@@ -192,8 +276,7 @@ impl Engine {
                 }
             }
         });
-        // These are being disconnected, so they need no more events. Their
-        // `onDisconnect` writes stay until they are gone.
+        // These are being disconnected, so they need no more events.
         for client in slow {
             if let Some(state) = self.clients.get_mut(&client) {
                 forget_subs(&mut self.watchers, client, state);
@@ -214,19 +297,20 @@ impl Engine {
         }
     }
 
-    fn state(&mut self, client: &Client) -> &mut State {
-        self.clients.entry(client.number).or_insert_with(|| State {
-            client: client.clone(),
-            last_sub: 0,
-            subs: BTreeMap::new(),
-            on_disconnect: Vec::new(),
-        })
+    fn watching(&mut self, client: &Client) -> &mut Watching {
+        self.clients
+            .entry(client.number)
+            .or_insert_with(|| Watching {
+                client: client.clone(),
+                last_sub: 0,
+                subs: BTreeMap::new(),
+            })
     }
 
     fn subscribe(&mut self, client: &Client, path: Path) -> Result<Success<Data>, Error> {
         self.check_read(client, &path)?;
         let limit = self.limits.subscriptions;
-        let state = self.state(client);
+        let state = self.watching(client);
         if state.subs.len() >= limit {
             let message = format!("a client can have {limit} subscriptions at once");
             return Err(Error::new(ErrorCode::LimitReached, message));
@@ -253,45 +337,85 @@ impl Engine {
         true
     }
 
-    fn on_disconnect(&mut self, client: &Client, edit: Edit) -> Result<Success<Data>, Error> {
+    /// The places of a client's `onDisconnect` writes, in order.
+    fn registered_by(&self, client: u64) -> impl Iterator<Item = (&(u64, u64), &Arc<Registered>)> {
+        self.on_disconnect.range((client, 0)..=(client, u64::MAX))
+    }
+
+    fn registered_at(&self, client: u64, path: &Path) -> Option<(u64, u64)> {
+        self.registered_by(client)
+            .find(|(_, write)| write.edit.path() == path)
+            .map(|(place, _)| *place)
+    }
+
+    fn register(&mut self, client: &Client, write: Registered) -> Result<Success<Data>, Error> {
+        let path = write.edit.path();
         // The rest is checked when it runs, because the data can change.
-        if !self.access(client).can_write(edit.path()) {
-            return Err(forbidden(Forbidden(edit.path().clone())));
+        if !self.access(client.key.as_ref()).can_write(path) {
+            return Err(forbidden(Forbidden(path.clone())));
         }
         let limit = self.limits.on_disconnect;
-        let writes = &mut self.state(client).on_disconnect;
-        let others = writes.iter().filter(|old| old.path() != edit.path());
-        if others.count() >= limit {
+        let old = self.registered_at(client.number, path);
+        let others = self.registered_by(client.number).count() - usize::from(old.is_some());
+        if others >= limit {
             let message = format!("a client can have {limit} onDisconnect writes at once");
             return Err(Error::new(ErrorCode::LimitReached, message));
         }
-        writes.retain(|old| old.path() != edit.path());
-        writes.push(edit);
+        if let Some(old) = old {
+            self.on_disconnect.remove(&old);
+        }
+        self.registered += 1;
+        let place = (client.number, self.registered);
+        let key = client.key;
+        let write = Arc::new(Registered { key, ..write });
+        self.on_disconnect.insert(place, write);
         Ok(Success::Done {})
     }
 
     fn left(&mut self, client: u64) {
-        let Some(mut state) = self.clients.remove(&client) else {
+        if let Some(mut state) = self.clients.remove(&client) {
+            forget_subs(&mut self.watchers, client, &mut state);
+        }
+        let places: Vec<_> = self
+            .registered_by(client)
+            .map(|(place, _)| *place)
+            .collect();
+        for place in places {
+            self.run_registered(place);
+        }
+    }
+
+    /// Makes the `onDisconnect` writes of clients that were still connected when
+    /// the server last ended, for example in a crash.
+    fn finish_last_run(&mut self) {
+        let places: Vec<_> = self.on_disconnect.keys().copied().collect();
+        if !places.is_empty() {
+            info!("making {} onDisconnect writes from before", places.len());
+        }
+        for place in places {
+            self.run_registered(place);
+        }
+    }
+
+    fn run_registered(&mut self, place: (u64, u64)) {
+        let Some(registered) = self.on_disconnect.remove(&place) else {
             return;
         };
-        forget_subs(&mut self.watchers, client, &mut state);
-        for edit in state.on_disconnect {
-            match self.write(&state.client, edit) {
-                Ok(write) => {
-                    if let Some(change) = write.change {
-                        self.publish(&change);
-                    }
+        match self.write(registered.key.as_ref(), registered.edit.clone()) {
+            Ok(write) => {
+                if let Some(change) = write.change {
+                    self.publish(&change);
                 }
-                Err(error) => {
-                    let code = error.code;
-                    debug!(connection = client, ?code, "skipped an onDisconnect write");
-                }
+            }
+            Err(error) => {
+                let code = error.code;
+                debug!(connection = place.0, ?code, "skipped an onDisconnect write");
             }
         }
     }
 }
 
-fn forget_subs(watchers: &mut Watchers<Watcher>, client: u64, state: &mut State) {
+fn forget_subs(watchers: &mut Watchers<Watcher>, client: u64, state: &mut Watching) {
     for (sub, path) in std::mem::take(&mut state.subs) {
         watchers.remove(&path, &Watcher { client, sub });
     }
@@ -352,8 +476,15 @@ mod tests {
             sender.try_send(job).ok().unwrap();
         };
         let set = |path: &str| Edit::set(path.parse().unwrap(), json!(1)).unwrap();
+        let register = |path: &str| {
+            let action = OnDisconnect::Set {
+                path: path.into(),
+                value: json!(1),
+            };
+            Command::OnDisconnect(Registered::new(action, set(path)))
+        };
         request(&removed, Command::Subscribe(Path::root()));
-        request(&removed, Command::OnDisconnect(set("/late")));
+        request(&removed, register("/late"));
         request(&other, Command::Write(set("/before")));
         let job = Job::Keys(keys(&new_entry));
         sender.try_send(job).ok().unwrap();
@@ -361,11 +492,12 @@ mod tests {
         request(&removed, Command::Get(Path::root()));
         request(&removed, Command::Subscribe(Path::root()));
         request(&removed, Command::Write(set("/a")));
-        request(&removed, Command::OnDisconnect(set("/a")));
+        request(&removed, register("/a"));
         sender.try_send(Job::Left { client: 1 }).ok().unwrap();
         request(&other, Command::Get(Path::root()));
         drop(sender);
-        run(jobs, keys(&(old_entry + &new_entry)), limits);
+        let keys = keys(&(old_entry + &new_entry));
+        run(jobs, keys, limits, Loaded::default(), None);
 
         let mut seen = Vec::new();
         while let Ok(message) = to_removed.try_recv() {

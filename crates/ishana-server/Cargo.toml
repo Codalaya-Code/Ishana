@@ -16,10 +16,14 @@ axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4"
+imbl = "7.1"
 ishana-core = { path = "../ishana-core" }
 ishana-protocol = { path = "../ishana-protocol" }
+mimalloc = "3.7.3"
+redb = "5.0.1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Saved numbers have to come back exactly as they were.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

@@ -10,6 +10,10 @@ import sys
 
 NAMES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE")
 
+# These come from one repository, which has its license in this folder.
+MIMALLOC = ("mimalloc", "libmimalloc-sys")
+MIMALLOC_FOLDER = ("libmimalloc-sys", "mimalloc")
+
 
 def run(*command):
     return subprocess.run(command, capture_output=True, text=True, check=True).stdout
@@ -59,11 +63,17 @@ show(
     next(file for file in wanted if file.stem == "MIT").read_text(),
 )
 
+folders = {
+    packages[id]["name"]: pathlib.Path(packages[id]["manifest_path"]).parent for id in used
+}
 for package in sorted((packages[id] for id in used), key=lambda package: package["name"]):
     if package["source"] is None:
         continue
     name, version = package["name"], package["version"]
-    folder = pathlib.Path(package["manifest_path"]).parent
+    folder = folders[name]
+    if name in MIMALLOC:
+        crate, inside = MIMALLOC_FOLDER
+        folder = folders[crate] / inside
     files = sorted(
         file for file in folder.iterdir() if file.is_file() and file.name.upper().startswith(NAMES)
     )

@@ -141,6 +141,14 @@ impl Path {
         self.keys.is_empty()
     }
 
+    pub(crate) fn push(&mut self, key: Key) {
+        self.keys.push(key);
+    }
+
+    pub(crate) fn pop(&mut self) {
+        self.keys.pop();
+    }
+
     /// The path made of the first `len` keys.
     pub(crate) fn first(&self, len: usize) -> Self {
         Self {

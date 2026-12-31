@@ -11,6 +11,11 @@ use tracing::level_filters::LevelFilter;
 #[cfg(unix)]
 use tracing::{error, info, warn};
 
+/// Threads hand each other a lot of memory here, and system allocators are slow
+/// at that. With the one in musl, the server is several times slower.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// The Ishana realtime database server.
 #[derive(Parser)]
 #[command(version, args_conflicts_with_subcommands = true)]
@@ -100,7 +105,9 @@ async fn reload_keys(
             }
         };
         let count = new.keys.count();
-        if (new.listen, new.logs, new.limits) != (old.listen, old.logs, old.limits) {
+        if (new.listen, &new.data, new.logs, new.limits)
+            != (old.listen, &old.data, old.logs, old.limits)
+        {
             warn!("only access keys can change while running, so other changes need a restart");
         }
         match control.replace(new.keys).await {

@@ -12,6 +12,12 @@ version=$(cargo pkgid --package ishana-server | sed 's/.*[#@]//')
 name=ishana-server-$version-linux-$arch
 
 rustup target add "$target"
+# The memory allocator is written in C, so it needs a C compiler for musl.
+compiler=CC_${target//-/_}
+if [[ -z ${!compiler:-} ]]; then
+    command -v musl-gcc > /dev/null || { echo "musl-gcc is missing: sudo apt install musl-tools"; exit 1; }
+    export "$compiler=musl-gcc"
+fi
 cargo build --release --locked --package ishana-server --bin ishana-server --target "$target"
 
 folder=target/dist/$name
@@ -24,7 +30,8 @@ Ishana $version
 
 Start the server with ./ishana-server, and open http://127.0.0.1:5656/demo
 
-All data is lost when the server stops. Do not use it in production yet.
+The data is saved in a folder named ishana-data. This is a beta, so do not use it
+in production yet.
 
 ishana-server             the server
 ishana.example.toml       every setting, with its default value

@@ -56,7 +56,8 @@ fn bad_config_files_are_explained() {
 #[cfg(unix)]
 #[test]
 fn it_starts_and_stops() {
-    let text = "open = true\nlisten = \"127.0.0.1:0\"\n[logs]\nformat = \"json\"\n";
+    let text =
+        "open = true\nlisten = \"127.0.0.1:0\"\n[data]\nsave = false\n[logs]\nformat = \"json\"\n";
     for signal in ["-TERM", "-INT"] {
         let mut server = program()
             .arg("--config")
@@ -121,7 +122,7 @@ async fn keys_can_change_while_it_runs_and_are_never_shown() {
     assert_ne!(old, new);
     assert!(!old_entry.contains(&old));
 
-    let start = "listen = \"127.0.0.1:0\"\n[logs]\nlevel = \"debug\"\n";
+    let start = "listen = \"127.0.0.1:0\"\n[data]\nsave = false\n[logs]\nlevel = \"debug\"\n";
     let path = config("keys", &format!("{start}{old_entry}"));
     let mut server = program()
         .arg("--config")
@@ -176,4 +177,122 @@ async fn keys_can_change_while_it_runs_and_are_never_shown() {
         // Not even a part of it.
         assert!(!all.contains(&key[..20]), "{all}");
     }
+}
+
+/// A connection in open mode that sends requests and waits for the answers.
+#[cfg(unix)]
+struct Connection(
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+
+#[cfg(unix)]
+impl Connection {
+    async fn open(address: &str) -> Self {
+        let (socket, _) = tokio_tungstenite::connect_async(address).await.unwrap();
+        let mut connection = Self(socket);
+        let auth = serde_json::json!({ "op": "auth", "version": 1 });
+        connection.ask(auth).await.unwrap();
+        connection
+    }
+
+    /// `None` if the server is gone.
+    async fn ask(&mut self, mut request: serde_json::Value) -> Option<serde_json::Value> {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        request["id"] = 1.into();
+        self.0.send(Message::text(request.to_string())).await.ok()?;
+        loop {
+            match self.0.next().await?.ok()? {
+                Message::Text(text) => {
+                    let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(reply["ok"], serde_json::json!(true), "{reply}");
+                    return Some(reply);
+                }
+                Message::Ping(_) => {}
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// Kills the server again and again while a client writes. Set `ISHANA_KILLS`
+/// to test for longer.
+#[cfg(unix)]
+#[tokio::test]
+async fn nothing_is_damaged_when_the_server_is_killed() {
+    use serde_json::json;
+    use std::time::Duration;
+
+    let kills = std::env::var("ISHANA_KILLS").map_or(8, |kills| kills.parse().unwrap());
+    // Several of these can run at once.
+    let name = format!("killed-{}", std::process::id());
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+    let text = format!("open = true\nlisten = \"127.0.0.1:0\"\n[data]\nfolder = {folder:?}\n");
+    let path = config(&name, &text);
+    // What was found after the last kill, and the last number sent since then.
+    let (mut found, mut sent) = (0_u64, 0_u64);
+
+    for kill in 0..=kills {
+        let mut server = program()
+            .arg("--config")
+            .arg(&path)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut logs = BufReader::new(server.stderr.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("listening on ") {
+            line.clear();
+            assert_ne!(logs.read_line(&mut line).unwrap(), 0, "kill {kill}");
+        }
+        let address = line.trim().rsplit(' ').next().unwrap().to_string();
+
+        let mut client = Connection::open(&address).await;
+        let get = json!({ "op": "get", "path": "/" });
+        let value = client.ask(get).await.unwrap()["value"].clone();
+        let count = value["count"].as_u64().unwrap_or(0);
+        assert!((found..=sent).contains(&count), "{found} {count} {sent}");
+        // Each write also puts its number in one of 50 places, in turn. All of
+        // them must be from the same moment as the count.
+        for place in 0..50 {
+            let last = (1..=count).rev().take(50).find(|n| n % 50 == place);
+            let item = &value[format!("item {place}")]["n"];
+            assert_eq!(item.as_u64(), last, "kill {kill}, item {place}");
+        }
+        // The client was cut off, so it must not look online.
+        assert_ne!(value["online"], json!(true), "kill {kill}");
+        (found, sent) = (count, count);
+        if kill == kills {
+            server.kill().unwrap();
+            server.wait().unwrap();
+            break;
+        }
+
+        for request in [
+            json!({ "op": "onDisconnect", "action": "set", "path": "/online", "value": false }),
+            json!({ "op": "set", "path": "/online", "value": true }),
+        ] {
+            client.ask(request).await.unwrap();
+        }
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(kill * 137 % 400));
+            server.kill().unwrap();
+            server.wait().unwrap();
+        });
+        loop {
+            sent += 1;
+            let text = "x".repeat(sent as usize % 500);
+            let mut values = json!({ "count": sent });
+            values[format!("item {}", sent % 50)] = json!({ "n": sent, "text": text });
+            let update = json!({ "op": "update", "path": "/", "values": values });
+            if client.ask(update).await.is_none() {
+                break;
+            }
+        }
+        killer.join().unwrap();
+    }
+    assert!(found > 0, "nothing was ever saved");
+    fs::remove_dir_all(folder).unwrap();
+    fs::remove_file(path).unwrap();
 }

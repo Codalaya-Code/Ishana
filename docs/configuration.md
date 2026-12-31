@@ -28,6 +28,8 @@ You can leave out any of these except the mode: a config file must either list a
 | `listen` | `"127.0.0.1:5656"` | Address and port. In open mode, only addresses of this computer are accepted |
 | `open` | `false` | Turns on open mode |
 | `[[keys]]` | none | Access keys, described below |
+| `data.save` | `true` | [Saves the data to disk](#saved-data). Not in 0.1.0 |
+| `data.folder` | `"ishana-data"` | Where to save it. Not in 0.1.0 |
 | `logs.level` | `"info"` | `"error"`, `"warn"`, `"info"` or `"debug"` |
 | `logs.format` | `"text"` | `"text"` for people, `"json"` for log collectors |
 | `limits.message_bytes` | 1048576 | Largest message from a client. At least 1024 |
@@ -37,6 +39,23 @@ You can leave out any of these except the mode: a config file must either list a
 | `limits.waiting_messages` | 10000 | Messages that can wait for a slow client before it is disconnected. At least 1000 |
 
 There is no limit yet on the number of connections or on the total size of the data.
+
+## Saved data
+
+> [!NOTE]
+> This is new since 0.1.0, which keeps data in memory only and loses it when the server stops.
+
+The server saves what has changed about ten times a second, and loads it again when it starts. By default it uses a folder named `ishana-data`, in the folder where you start the server, and makes it if needed. For a service, set `data.folder` to a full path such as `/var/lib/ishana`.
+
+- **A normal stop loses nothing.** The server saves everything before it exits.
+- **A crash or a power cut can lose the last moment.** The server answers a write before it is saved, so usually the last 0.1 seconds or so are lost, and more if the disk is busy. What was saved before that is safe, and a write is never saved in part.
+- **`onDisconnect` writes survive too.** After a crash, the server makes them when it starts, so nobody stays "online".
+- **If saving fails,** for example because the disk is full, the server logs why and stops.
+- **All data still has to fit in memory.** The file can take several times the space of the data. When the server starts and much of the file is unused, it makes the file smaller first.
+- **The files are not encrypted.** Only the user who runs the server can read them.
+- **One folder is for one server.** A second one refuses to start.
+
+To keep data in memory only, set `save = false` under `[data]`.
 
 ## Open mode
 
@@ -74,7 +93,7 @@ The [protocol](./protocol.md#access) has the exact rules, and there is an [examp
 
 ### Change keys while the server runs
 
-A restart loses all data, so the server can read its keys again without one. Edit the file, then send it a hangup signal:
+The server can read its keys again without a restart, so other clients stay connected. Edit the file, then send it a hangup signal:
 
 ```bash
 pkill -HUP -x ishana-server
@@ -92,4 +111,4 @@ Logs go to standard error. They never include data or access keys. At the `debug
 
 ## Stop the server
 
-Press Ctrl+C, or send it a terminate signal. It answers the requests it has already read, closes every connection, and exits within 5 seconds.
+Press Ctrl+C, or send it a terminate signal. It answers the requests it has already read, closes every connection within 5 seconds, saves the data, and exits.
