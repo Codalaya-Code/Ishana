@@ -1,15 +1,17 @@
-//! Measures how many writes a second the server can take.
+//! Measures how many writes and reads a second the server can take.
 //!
 //! Many clients write as fast as they can for a few seconds, each to its own
-//! 1,000 places, with up to 100 requests waiting for an answer:
+//! 1,000 places, with up to 100 requests waiting for an answer. Others can read
+//! at the same time:
 //!
 //! ```text
 //! cargo run --release -p ishana-server
 //! cargo run --release -p ishana-server --example flood
 //! ```
 //!
-//! The number of clients and of seconds can follow the address. Everything it
-//! writes is under `/flood`, which it deletes at the end. It needs open mode.
+//! After the address can follow the clients that write (50), the seconds (5) and
+//! the clients that read (0). Everything it writes is under `/flood`, which it
+//! deletes at the end. It needs open mode.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,8 +37,10 @@ async fn main() -> Result<(), Failure> {
         .as_deref()
         .unwrap_or("ws://127.0.0.1:5656/ws")
         .into();
-    let clients = arguments.next().map_or(Ok(50), |text| text.parse())?;
+    let writers = arguments.next().map_or(Ok(50), |text| text.parse())?;
     let seconds = arguments.next().map_or(Ok(5), |text| text.parse())?;
+    let readers: usize = arguments.next().map_or(Ok(0), |text| text.parse())?;
+    let clients = writers + readers;
 
     let start = Arc::new(Barrier::new(clients));
     let tasks: Vec<_> = (0..clients)
@@ -44,24 +48,32 @@ async fn main() -> Result<(), Failure> {
             let (address, start) = (Arc::clone(&address), Arc::clone(&start));
             tokio::spawn(async move {
                 let mut socket = connect(&address).await?;
+                fill(&mut socket, client).await?;
                 start.wait().await;
-                flood(&mut socket, client, Duration::from_secs(seconds)).await
+                let time = Duration::from_secs(seconds);
+                flood(&mut socket, client, client >= writers, time).await
             })
         })
         .collect();
-    let mut writes = 0;
-    let mut waits = Vec::new();
-    for task in tasks {
+    // For writing, and for reading.
+    let mut results = [(0, Vec::new()), (0, Vec::new())];
+    for (client, task) in tasks.into_iter().enumerate() {
         let (count, times) = task.await??;
-        writes += count;
-        waits.extend(times);
+        let result = &mut results[usize::from(client >= writers)];
+        result.0 += count;
+        result.1.extend(times);
     }
-    waits.sort_unstable();
-    println!("{clients} clients for {seconds} seconds");
-    println!("writes a second   {}", writes / seconds);
-    println!("half answered in  {:?}", waits[waits.len() / 2]);
-    println!("99% answered in   {:?}", waits[waits.len() * 99 / 100]);
-    println!("slowest answer    {:?}", waits[waits.len() - 1]);
+    println!("{writers} clients write and {readers} read for {seconds} seconds");
+    for (name, (count, mut waits)) in ["writes", "reads"].into_iter().zip(results) {
+        waits.sort_unstable();
+        let Some(slowest) = waits.last() else {
+            continue;
+        };
+        println!("{name} a second   {}", count / seconds);
+        println!("  half answered in  {:?}", waits[waits.len() / 2]);
+        println!("  99% answered in   {:?}", waits[waits.len() * 99 / 100]);
+        println!("  slowest answer    {slowest:?}");
+    }
 
     let mut socket = connect(&address).await?;
     let delete = r#"{"id":1,"op":"delete","path":"/flood"}"#;
@@ -77,22 +89,37 @@ async fn connect(address: &str) -> Result<Socket, Failure> {
     Ok(socket)
 }
 
-/// Returns how many writes were answered, and how long each group of them took.
+/// Gives every place of a client a value.
+async fn fill(socket: &mut Socket, client: usize) -> Result<(), Failure> {
+    let values: Vec<_> = (0..PLACES).map(|n| format!(r#""{n}":{n}"#)).collect();
+    let request = format!(
+        r#"{{"id":1,"op":"set","path":"/flood/{client}","value":{{{}}}}}"#,
+        values.join(",")
+    );
+    socket.send(Message::text(request)).await?;
+    answer(socket).await
+}
+
+/// Returns how many requests were answered, and how long each group of them took.
 async fn flood(
     socket: &mut Socket,
     client: usize,
+    reads: bool,
     time: Duration,
 ) -> Result<(u64, Vec<Duration>), Failure> {
-    let (mut writes, mut times) = (0, Vec::new());
+    let (mut count, mut times) = (0, Vec::new());
     let start = Instant::now();
     while start.elapsed() < time {
         let sent = Instant::now();
         for _ in 0..WAITING {
-            writes += 1;
-            let place = writes % PLACES;
-            let request = format!(
-                r#"{{"id":{writes},"op":"set","path":"/flood/{client}/{place}","value":{writes}}}"#
-            );
+            count += 1;
+            let place = count % PLACES;
+            let path = format!("/flood/{client}/{place}");
+            let request = if reads {
+                format!(r#"{{"id":{count},"op":"get","path":"{path}"}}"#)
+            } else {
+                format!(r#"{{"id":{count},"op":"set","path":"{path}","value":{count}}}"#)
+            };
             socket.feed(Message::text(request)).await?;
         }
         socket.flush().await?;
@@ -101,7 +128,7 @@ async fn flood(
         }
         times.push(sent.elapsed());
     }
-    Ok((writes, times))
+    Ok((count, times))
 }
 
 async fn answer(socket: &mut Socket) -> Result<(), Failure> {

@@ -92,6 +92,26 @@ Each number is the average of two or three runs, all with saving to disk. The sa
 - **Read buffers of 4 KiB instead of 128 KiB** came later, and gave about 7% more in a comparison of their own.
 - **The engine thread is now the limit.** It is fully busy, while the others are not.
 
+## Reading as fast as possible
+
+The same test, with 50 clients that write, read, or do some of each. "Before" is the version in which every read went through the engine thread. Each number is the average of 4 runs, measured on 2026-12-31 with the Linux download build, saving to disk.
+
+```bash
+cargo run --release -p ishana-server --example flood -- ws://127.0.0.1:5656/ws 5 5 45
+```
+
+| Clients that write | Clients that read | Writes a second, before and now | Reads a second, before and now | 99% of reads answered within, before and now |
+|---|---|---|---|---|
+| 0 | 50 | | 1,296,000 → 2,109,000 | 8.5 → 6.0 ms |
+| 5 | 45 | 114,000 → 133,000 | 1,041,000 → 1,532,000 | 10.0 → 9.4 ms |
+| 25 | 25 | 449,000 → 529,000 | 460,000 → 475,000 | 11.3 → 17.2 ms |
+| 50 | 0 | 722,000 → 709,000 | | |
+
+- **With only reads, the engine thread has nothing to do.** The limit is now the whole laptop, which also runs the clients.
+- **With as many writes as reads, at full load,** the server does more in total, but the slowest answers take longer.
+- **With only writes,** the difference is smaller than the noise between runs.
+- **Under normal load nothing changes:** with 1,000 clients and 500 writes a second, 99% of events still arrive within about 1 ms.
+
 ## 10,000 clients
 
 Each client watches one path and writes to it now and then. The server got only 2 or 4 of the laptop's 12 processor threads, and the clients used the others. Measured on 2026-12-31 with the Linux download build, saving to disk.

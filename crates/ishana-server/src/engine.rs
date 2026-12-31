@@ -1,4 +1,5 @@
-//! The engine: the only owner of the database.
+//! The engine: the only one that changes the database. Connections can read it
+//! between two batches.
 //!
 //! It has a thread of its own. As a task among the connections, it would keep
 //! them from sending its answers while it works through a long queue.
@@ -11,6 +12,7 @@ use std::sync::mpsc as threads;
 use imbl::OrdMap;
 use ishana_core::{Access, Change, Database, Edit, Forbidden, Path, Watchers, Write, WriteError};
 use ishana_protocol::{Error, ErrorCode, OnDisconnect, Operation, Reply, Request, Success};
+use parking_lot::RwLock;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
@@ -20,7 +22,7 @@ use crate::connection;
 use crate::keys::{KeyHash, Keys};
 use crate::saving::Saving;
 use crate::server::unix_time;
-use crate::store::{Loaded, State};
+use crate::store::State;
 
 /// How many requests can wait for the engine. When the queue is full,
 /// connections stop reading, which slows their clients down.
@@ -28,6 +30,79 @@ pub(crate) const QUEUE: usize = 1024;
 
 /// How many requests the engine takes from the queue at once.
 const BATCH: usize = 64;
+
+/// What connections can look at while the engine does not change it.
+pub(crate) struct View {
+    database: Database,
+    keys: Arc<Keys>,
+    /// False until the engine has made the writes that were left from the last
+    /// run, and during each batch. If the engine fails in one, it stays false.
+    ready: bool,
+}
+
+/// The engine holds this for writing during each batch, so a connection sees
+/// everything that the engine has answered, and never a batch that is half done.
+pub(crate) type SharedView = Arc<RwLock<View>>;
+
+impl View {
+    pub fn new(database: Database, keys: Arc<Keys>) -> Self {
+        Self {
+            database,
+            keys,
+            ready: false,
+        }
+    }
+
+    /// Whether connections can read here.
+    pub fn is_ready(&self) -> bool {
+        self.ready
+    }
+
+    pub fn set_ready(&mut self, ready: bool) {
+        self.ready = ready;
+    }
+
+    /// Answers a `get`. This copies nothing. The value is turned into JSON by the
+    /// connection.
+    pub fn read(&self, key: Option<&KeyHash>, path: &Path) -> Result<Success<Data>, Error> {
+        self.check_read(key, path)?;
+        Ok(Success::Read {
+            rev: self.database.revision(),
+            value: self.value(path),
+        })
+    }
+
+    fn value(&self, path: &Path) -> Data {
+        self.database.get(path).cloned()
+    }
+
+    /// What a client with this key can do. If the key is no longer valid,
+    /// nothing.
+    fn access(&self, key: Option<&KeyHash>) -> Cow<'_, Access> {
+        match self.keys.access(key) {
+            Some(access) => Cow::Borrowed(access),
+            None => Cow::Owned(Access::default()),
+        }
+    }
+
+    fn check_read(&self, key: Option<&KeyHash>, path: &Path) -> Result<(), Error> {
+        if self.access(key).can_read(path) {
+            return Ok(());
+        }
+        let message = format!("no read access to {path}");
+        Err(Error::new(ErrorCode::Forbidden, message))
+    }
+
+    fn write(&mut self, key: Option<&KeyHash>, edit: Edit) -> Result<Write, Error> {
+        self.database
+            .check(&edit, &self.access(key))
+            .map_err(forbidden)?;
+        self.database.advance_time(unix_time());
+        self.database
+            .apply(edit)
+            .map_err(|error| write_error(&error))
+    }
+}
 
 pub(crate) enum Job {
     /// One valid request, and where its answer goes.
@@ -105,28 +180,35 @@ impl Registered {
 /// newest state when the saver asks for it, and once more at the end.
 pub(crate) fn run(
     mut jobs: mpsc::Receiver<Job>,
-    keys: Arc<Keys>,
+    view: &SharedView,
     limits: Limits,
-    loaded: Loaded,
+    on_disconnect: OnDisconnects,
     saving: Arc<Saving>,
     states: Option<threads::Sender<State>>,
 ) {
     let mut engine = Engine {
-        database: loaded.database,
         watchers: Watchers::new(),
         clients: HashMap::new(),
-        on_disconnect: loaded.on_disconnect,
+        on_disconnect,
         registered: 0,
-        keys,
         limits,
         saving,
     };
-    engine.finish_last_run();
+    {
+        let mut view = view.write();
+        engine.finish_last_run(&mut view);
+        view.set_ready(true);
+    }
     // This only fails if the saver has failed, and the server is stopping.
-    let save = |engine: &Engine| states.as_ref().map(|states| states.send(engine.state()));
+    let save = |engine: &Engine, view: &View| {
+        let send = |states: &threads::Sender<State>| states.send(engine.state(view));
+        states.as_ref().map(send)
+    };
     // Taking many at once saves a trip to the queue for each.
     let mut batch = Vec::with_capacity(BATCH);
     'working: while jobs.blocking_recv_many(&mut batch, BATCH) > 0 {
+        let view = &mut *view.write();
+        view.set_ready(false);
         for job in batch.drain(..) {
             match job {
                 Job::Request {
@@ -134,24 +216,24 @@ pub(crate) fn run(
                     command,
                     client,
                     slot,
-                } => engine.answer(id, command, &client, slot),
+                } => engine.answer(view, id, command, &client, slot),
                 Job::Cancel { client, sub } => {
                     engine.unsubscribe(client, sub);
                 }
-                Job::Keys(keys) => engine.replace_keys(keys),
-                Job::Left { client } => engine.left(client),
+                Job::Keys(keys) => engine.replace_keys(view, keys),
+                Job::Left { client } => engine.left(view, client),
                 Job::Save => {
-                    save(&engine);
+                    save(&engine, view);
                 }
                 Job::Stop => break 'working,
             }
         }
+        view.set_ready(true);
     }
-    save(&engine);
+    save(&engine, &view.read());
 }
 
 struct Engine {
-    database: Database,
     watchers: Watchers<Watcher>,
     /// Clients that have had a subscription.
     clients: HashMap<u64, Watching>,
@@ -160,7 +242,6 @@ struct Engine {
     on_disconnect: OnDisconnects,
     /// How many `onDisconnect` writes were registered so far.
     registered: u64,
-    keys: Arc<Keys>,
     limits: Limits,
     saving: Arc<Saving>,
 }
@@ -178,7 +259,7 @@ struct Watching {
 }
 
 impl Engine {
-    fn answer(&mut self, id: u64, command: Command, client: &Client, slot: Slot) {
+    fn answer(&mut self, view: &mut View, id: u64, command: Command, client: &Client, slot: Slot) {
         let mut change = None;
         let result = match command {
             // What a client that left had registered is still written. It was
@@ -188,19 +269,14 @@ impl Engine {
             {
                 Err(Error::new(ErrorCode::CannotSave, problem.message()))
             }
-            // This copies nothing. The value is turned into JSON by the
-            // connection.
-            Command::Get(path) => self.check_read(client, &path).map(|()| Success::Read {
-                rev: self.database.revision(),
-                value: self.value(&path),
-            }),
-            Command::Write(edit) => self.write(client.key.as_ref(), edit).map(|write| {
+            Command::Get(path) => view.read(client.key.as_ref(), &path),
+            Command::Write(edit) => view.write(client.key.as_ref(), edit).map(|write| {
                 change = write.change;
                 Success::Written {
                     rev: write.revision,
                 }
             }),
-            Command::Subscribe(path) => self.subscribe(client, path),
+            Command::Subscribe(path) => self.subscribe(view, client, path),
             Command::Unsubscribe(sub) => {
                 if self.unsubscribe(client.number, sub) {
                     Ok(Success::Done {})
@@ -209,7 +285,7 @@ impl Engine {
                     Err(Error::new(ErrorCode::UnknownSubscription, message))
                 }
             }
-            Command::OnDisconnect(write) => self.register(client, *write),
+            Command::OnDisconnect(write) => self.register(view, client, *write),
             Command::CancelOnDisconnect(path) => {
                 if let Some(place) = self.registered_at(client.number, &path) {
                     self.on_disconnect.remove(&place);
@@ -228,52 +304,21 @@ impl Engine {
         );
         // The client that wrote gets its answer before its own event.
         if let Some(change) = change {
-            self.publish(&change);
+            self.publish(view, &change);
         }
     }
 
-    fn value(&self, path: &Path) -> Data {
-        self.database.get(path).cloned()
-    }
-
-    fn state(&self) -> State {
+    fn state(&self, view: &View) -> State {
         State {
-            data: self.database.snapshot(),
-            time: self.database.time(),
+            data: view.database.snapshot(),
+            time: view.database.time(),
             on_disconnect: self.on_disconnect.clone(),
         }
     }
 
-    /// What a client with this key can do. If the key is no longer valid,
-    /// nothing.
-    fn access(&self, key: Option<&KeyHash>) -> Cow<'_, Access> {
-        match self.keys.access(key) {
-            Some(access) => Cow::Borrowed(access),
-            None => Cow::Owned(Access::default()),
-        }
-    }
-
-    fn check_read(&self, client: &Client, path: &Path) -> Result<(), Error> {
-        if self.access(client.key.as_ref()).can_read(path) {
-            return Ok(());
-        }
-        let message = format!("no read access to {path}");
-        Err(Error::new(ErrorCode::Forbidden, message))
-    }
-
-    fn write(&mut self, key: Option<&KeyHash>, edit: Edit) -> Result<Write, Error> {
-        self.database
-            .check(&edit, &self.access(key))
-            .map_err(forbidden)?;
-        self.database.advance_time(unix_time());
-        self.database
-            .apply(edit)
-            .map_err(|error| write_error(&error))
-    }
-
     /// Sends a change to everyone who watches something it touches.
-    fn publish(&mut self, change: &Change) {
-        let rev = self.database.revision();
+    fn publish(&mut self, view: &View, change: &Change) {
+        let rev = view.database.revision();
         let mut slow = Vec::new();
         self.watchers.updates(change, |watchers, update| {
             // Everyone who watches the same path gets the same event.
@@ -298,11 +343,11 @@ impl Engine {
     /// Ends the subscriptions of clients whose key was removed or changed. They
     /// are being disconnected, and their `onDisconnect` writes need the new
     /// access.
-    fn replace_keys(&mut self, keys: Arc<Keys>) {
-        let old = std::mem::replace(&mut self.keys, keys);
+    fn replace_keys(&mut self, view: &mut View, keys: Arc<Keys>) {
+        let old = std::mem::replace(&mut view.keys, keys);
         for (client, state) in &mut self.clients {
             let key = state.client.key.as_ref();
-            if old.access(key) != self.keys.access(key) {
+            if old.access(key) != view.keys.access(key) {
                 forget_subs(&mut self.watchers, *client, state);
             }
         }
@@ -318,8 +363,13 @@ impl Engine {
             })
     }
 
-    fn subscribe(&mut self, client: &Client, path: Path) -> Result<Success<Data>, Error> {
-        self.check_read(client, &path)?;
+    fn subscribe(
+        &mut self,
+        view: &View,
+        client: &Client,
+        path: Path,
+    ) -> Result<Success<Data>, Error> {
+        view.check_read(client.key.as_ref(), &path)?;
         let limit = self.limits.subscriptions;
         let state = self.watching(client);
         if state.subs.len() >= limit {
@@ -333,8 +383,8 @@ impl Engine {
         self.watchers.add(&path, Watcher { client, sub });
         Ok(Success::Subscribed {
             sub,
-            rev: self.database.revision(),
-            value: self.value(&path),
+            rev: view.database.revision(),
+            value: view.value(&path),
         })
     }
 
@@ -359,10 +409,15 @@ impl Engine {
             .map(|(place, _)| *place)
     }
 
-    fn register(&mut self, client: &Client, write: Registered) -> Result<Success<Data>, Error> {
+    fn register(
+        &mut self,
+        view: &View,
+        client: &Client,
+        write: Registered,
+    ) -> Result<Success<Data>, Error> {
         let path = write.edit.path();
         // The rest is checked when it runs, because the data can change.
-        if !self.access(client.key.as_ref()).can_write(path) {
+        if !view.access(client.key.as_ref()).can_write(path) {
             return Err(forbidden(Forbidden(path.clone())));
         }
         let limit = self.limits.on_disconnect;
@@ -383,7 +438,7 @@ impl Engine {
         Ok(Success::Done {})
     }
 
-    fn left(&mut self, client: u64) {
+    fn left(&mut self, view: &mut View, client: u64) {
         if let Some(mut state) = self.clients.remove(&client) {
             forget_subs(&mut self.watchers, client, &mut state);
         }
@@ -392,30 +447,30 @@ impl Engine {
             .map(|(place, _)| *place)
             .collect();
         for place in places {
-            self.run_registered(place);
+            self.run_registered(view, place);
         }
     }
 
     /// Makes the `onDisconnect` writes of clients that were still connected when
     /// the server last ended, for example in a crash.
-    fn finish_last_run(&mut self) {
+    fn finish_last_run(&mut self, view: &mut View) {
         let places: Vec<_> = self.on_disconnect.keys().copied().collect();
         if !places.is_empty() {
             info!("making {} onDisconnect writes from before", places.len());
         }
         for place in places {
-            self.run_registered(place);
+            self.run_registered(view, place);
         }
     }
 
-    fn run_registered(&mut self, place: (u64, u64)) {
+    fn run_registered(&mut self, view: &mut View, place: (u64, u64)) {
         let Some(registered) = self.on_disconnect.remove(&place) else {
             return;
         };
-        match self.write(registered.key.as_ref(), registered.edit.clone()) {
+        match view.write(registered.key.as_ref(), registered.edit.clone()) {
             Ok(write) => {
                 if let Some(change) = write.change {
-                    self.publish(&change);
+                    self.publish(view, &change);
                 }
             }
             Err(error) => {
@@ -463,6 +518,37 @@ mod tests {
         (KeyHash::of(secret.unwrap()), entry)
     }
 
+    #[test]
+    fn nobody_reads_before_the_engine_is_ready_or_after_it_failed() {
+        let keys = Arc::new(Config::parse("open = true").unwrap().keys);
+        let view = SharedView::new(View::new(Database::new(), keys).into());
+        let limits = Limits::default();
+        let run_with = |command| {
+            let (sender, jobs) = mpsc::channel(1);
+            let slots = Arc::new(Semaphore::new(1));
+            let job = Job::Request {
+                id: 1,
+                command,
+                client: Client::new(1, limits).0,
+                slot: Slot::new(slots.try_acquire_owned().unwrap()),
+            };
+            sender.try_send(job).ok().unwrap();
+            drop(sender);
+            let view = Arc::clone(&view);
+            let on_disconnect = OnDisconnects::new();
+            std::thread::spawn(move || {
+                run(jobs, &view, limits, on_disconnect, Arc::default(), None);
+            })
+            .join()
+        };
+        // The writes from the last run are still missing.
+        assert!(!view.read().is_ready());
+        assert!(run_with(Command::Get(Path::root())).is_ok());
+        assert!(view.read().is_ready());
+        assert!(run_with(Command::Fail).is_err());
+        assert!(!view.read().is_ready());
+    }
+
     /// A connection needs a moment to end after its key is removed. This runs
     /// without connections, so it can look at that moment.
     #[test]
@@ -482,7 +568,7 @@ mod tests {
                 id: 1,
                 command,
                 client: client.clone(),
-                slot: Arc::clone(&slots).try_acquire_owned().unwrap(),
+                slot: Slot::new(Arc::clone(&slots).try_acquire_owned().unwrap()),
             };
             sender.try_send(job).ok().unwrap();
         };
@@ -508,7 +594,15 @@ mod tests {
         request(&other, Command::Get(Path::root()));
         drop(sender);
         let keys = keys(&(old_entry + &new_entry));
-        run(jobs, keys, limits, Loaded::default(), Arc::default(), None);
+        let view = SharedView::new(View::new(Database::new(), keys).into());
+        run(
+            jobs,
+            &view,
+            limits,
+            OnDisconnects::new(),
+            Arc::default(),
+            None,
+        );
 
         let mut seen = Vec::new();
         while let Ok(message) = to_removed.try_recv() {

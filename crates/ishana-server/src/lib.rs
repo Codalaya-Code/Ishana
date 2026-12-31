@@ -2,9 +2,10 @@
 //! and logs.
 //!
 //! Each client has a connection task that reads and checks its messages. Valid
-//! requests go through one queue to the engine thread, the only owner of the
-//! data. The engine puts each answer in the client's send queue, which a second
-//! task empties into the connection.
+//! requests go through one queue to the engine thread, the only one that changes
+//! the data. The engine puts each answer in the client's send queue, which a
+//! second task empties into the connection. Most reads need no engine: the
+//! connection answers them itself, between two batches of changes.
 //!
 //! A saver thread asks the engine for a snapshot ten times a second, and writes
 //! what changed to disk.

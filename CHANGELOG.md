@@ -15,6 +15,7 @@ Every change worth knowing about, newest first. The rules for versions and entri
 ### Changed
 
 - **The downloads take about five times as many writes a second:** about 700,000 instead of 140,000, from 50 clients on one laptop. [How it was measured](./docs/benchmarks.md#writing-as-fast-as-possible). In return, an idle server uses 12 MB of memory instead of 4.
+- **Many clients can read at the same time:** about 2.1 million reads a second instead of 1.3 million, from 50 clients on one laptop. [How it was measured](./docs/benchmarks.md#reading-as-fast-as-possible).
 - **Each connection takes about a tenth of the memory:** 10,000 clients need about 200 MB instead of 2 GB. [What 10,000 clients need](./docs/benchmarks.md#10000-clients).
 - The server and `ishana-core` are now licensed under Apache-2.0 instead of AGPL-3.0-only. Version 0.1.0 stays under AGPL-3.0-only.
 - When the server stops, it now takes as long as it needs to save the data. Connections still have 5 seconds to close.

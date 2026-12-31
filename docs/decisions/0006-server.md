@@ -11,7 +11,7 @@ Accepted on 2026-12-29.
 - The default port is 5656. The config file is optional, and a setting the server does not know stops it from starting.
 - Logs never include data or access keys.
 
-**Engine**
+**Engine** (since [0011](./0011-parallel-reads.md), connections answer most reads themselves)
 
 - The engine runs on a thread of its own and takes requests from one queue of fixed size. A full queue slows clients down instead of using more memory.
 - Connections check messages and convert values before the engine sees them, and turn its answers into JSON.
